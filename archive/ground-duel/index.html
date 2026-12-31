@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swar</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23102a33'/><path d='M18 4 8 18h7l-2 10 11-15h-7z' fill='%23f1c56b'/></svg>">
+<script type="module" src="/src/main.js"></script>
+</head>
+<body>
+<canvas id="view" aria-label="Duelling arena"></canvas>
+<div id="numbers" aria-hidden="true"></div>
+<div id="hud" hidden>
+  <div id="foes"></div>
+  <ul id="book" aria-label="Spells"></ul>
+  <div id="self">
+    <div id="weave"><span class="slot"></span><span class="slot"></span><b id="spell"></b></div>
+    <div class="bar hp"><i class="lag"></i><i class="now"></i><span id="hpText"></span></div>
+    <div class="bar mana"><i class="now"></i></div>
+  </div>
+  <div id="skills">
+    <div class="skill" id="dash"><i></i><b>Dash</b><kbd>Space</kbd></div>
+    <div class="skill" id="ward"><i></i><b>Ward</b><kbd>Right click</kbd></div>
+  </div>
+</div>
+<div id="callout" role="status"></div>
+<main id="menu"></main>
+</body>
+</html>
