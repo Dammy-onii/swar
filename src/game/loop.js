@@ -1,8 +1,10 @@
 // The heartbeat. The rules run at a steady 60 a second; the picture is drawn as often as the screen allows.
+import { Color } from 'three';
 import { leadAim, think } from '../rules/ai.js';
 import { count } from '../rules/deeds.js';
 import { DT, noInput, step } from '../rules/sim.js';
-import { play, setFighting } from '../shell/audio.js';
+import { groundAt } from '../rules/terrain.js';
+import { play, setFighting, setHeat } from '../shell/audio.js';
 import { ready } from '../shell/loader.js';
 import { records, tally } from '../shell/settings.js';
 import { hud } from '../ui/hud.js';
@@ -10,18 +12,35 @@ import * as pages from '../ui/menus.js';
 import { passing, woods } from './air.js';
 import { verdict } from './arena.js';
 import { aimCamera, bump, pan, picture } from './camera.js';
+import { learn } from './coach.js';
+import { cues } from './cues.js';
 import { handle } from './events.js';
 import { arrive, endLesson, finish, leave, reward, title } from './flow.js';
 import { fwd, playerInput, steer } from './input.js';
 import { onTheWay } from './journey.js';
 import { marks } from './marks.js';
-import { birds, forest, fx, sky, weather, wind } from './scenery.js';
+import {
+  armada,
+  army,
+  barrage,
+  birds,
+  characterFX,
+  forest,
+  fx,
+  islands,
+  shadow,
+  sky,
+  warfield,
+  weather,
+  wind,
+} from './scenery.js';
 import { game } from './state.js';
 import { V } from './vectors.js';
 import { camera, composer, pace, renderer, scene } from './view.js';
 import { warmUp } from './warmup.js';
 
 const tmp = V(); // scratch space
+const floorAt = (x, z) => (game.world.bare ? -400 : groundAt(x, z));
 
 const teaching = () => !!game.lesson && !game.lesson.done;
 const aimedAtPlayer = (f) => {
@@ -53,7 +72,12 @@ function foeInput(f) {
   if (game.introT > 0) return { ...aimedAtPlayer(f), mx: 0.25 };
   // In the tutorial the rival only drifts about and lets you practise.
   if (teaching() && !game.run)
-    return { ...aimedAtPlayer(f), mx: Math.sin(game.time * 0.5) * 0.5, my: Math.cos(game.time * 0.4) * 0.35 };
+    return {
+      ...aimedAtPlayer(f),
+      mx: Math.sin(game.time * 0.5) * 0.5,
+      my: Math.cos(game.time * 0.4) * 0.35,
+      bolt: !!game.lesson.steps[game.lesson.step].fires && game.time % 2.4 < 0.05,
+    };
   if (teaching() && game.lesson.steps[game.lesson.step].near) return comeClose(f);
   return think(game.world, game.brains[f.id], f, DT);
 }
@@ -100,11 +124,29 @@ function keepScore() {
   }
 }
 
+// The rest of the war goes on beyond the edge: now and then a flash in the clouds, and the guns a while after it.
+const GUNS = new Color('#ff9a4a');
+let nextGun = 4,
+  heard = 0;
+function farOff(dt) {
+  if (game.state !== 'fight') return;
+  if ((nextGun -= dt) <= 0) {
+    nextGun = 5 + Math.random() * 9;
+    heard = 0.9;
+    const a = Math.random() * 6.28,
+      d = game.world.radius * 0.95;
+    sky.light(Math.cos(a) * d, 10 + Math.random() * 40, Math.sin(a) * d, 110, GUNS, 1.3);
+  }
+  if (heard > 0 && (heard -= dt) <= 0) play('guns', (Math.random() - 0.5) * 1.2);
+}
+
 // One step of the game: 1/60 of a second.
 function tick() {
   game.introT -= DT;
   const open = game.introT <= 0;
   if (game.run && open) direct();
+  const up = game.foes.reduce((n, f) => n + (f.alive ? (f.aura ? 3 : 1) : 0), 0);
+  setHeat(Math.min(1, 0.2 + up * 0.1 + (1 - game.me.hp / game.me.maxHp) * 0.35));
   const undecided = verdict() === null;
   if (open && !teaching()) {
     if (!game.drums) setFighting((game.drums = true));
@@ -117,6 +159,7 @@ function tick() {
   if (teaching()) {
     if (open && !teach()) return;
   } else if (game.run) keepScore();
+  learn(DT);
   for (const e of game.world.events) handle(e);
   passing(DT);
   game.world.events.length = 0;
@@ -129,6 +172,15 @@ function tick() {
 
 let last = performance.now();
 let acc = 0;
+
+// Everything is put in its place once, and only what can be seen. Left to itself the renderer would do it all over again.
+function draw() {
+  const fighters = new Set([...game.models.values()].map((m) => m.root));
+  for (const o of scene.children) if (o.visible && !fighters.has(o)) o.updateMatrixWorld();
+  scene.matrixWorldAutoUpdate = false;
+  composer.render();
+  scene.matrixWorldAutoUpdate = true;
+}
 
 function frame(now) {
   requestAnimationFrame(frame);
@@ -144,7 +196,7 @@ function frame(now) {
     return;
   } // nothing to draw behind the card
   advance(real);
-  composer.render();
+  draw();
   if (raw < 0.3) pace(raw);
 }
 
@@ -194,13 +246,25 @@ export function advance(real) {
     game.models.get(m.id).show(game.state !== 'title' || m === game.me);
     game.models.get(m.id).update(m, m.sx, m.sy, m.sz, game.time, dt, camera.position, still);
   }
-  scene.updateMatrixWorld();
+  for (const m of game.models.values()) m.root.updateMatrixWorld();
   fx.sync(game.world, game.models, alpha, game.time, dt, camera.position, still);
   fx.update(dt);
+  characterFX.update(dt);
   aimCamera(real);
   wind(camera.position, game.me, game.state === 'fight' || game.state === 'paused');
   birds.update(camera.position, dt);
   forest.update(game.time, dt, camera, game.me);
+  islands.update(dt, floorAt);
+  warfield.update(dt);
+  army.update(
+    dt,
+    game.world,
+    camera.position,
+    (at, far) => far < 130 && game.state === 'fight' && play('musketry', pan(at)),
+  );
+  armada.update(game.time, dt, (at) => game.state === 'fight' && play('guns', pan(at)));
+  barrage.update(game.world, camera.position);
+  farOff(dt);
   for (const [t, x, y, z] of forest.landed()) {
     fx.crash(t, x, y, z, forest.leaves(t.id));
     play('timber', pan({ x, y, z }));
@@ -212,8 +276,16 @@ export function advance(real) {
   weather.update(game.time, dt, camera, game.me.wx, game.me.wz, renderer.domElement.height);
   const rumble = sky.thunder;
   if (rumble > 0.15 && game.state === 'fight') play('storm', (Math.random() - 0.5) * 0.8);
+  {
+    const { sx, sy, sz } = game.me,
+      high = sy - groundAt(sx, sz);
+    shadow.draw(game.models.get(game.me.id).root, sx, sy, sz, forest.shown ? high : 99);
+  }
   picture(real);
-  if (game.state === 'fight') marks();
+  if (game.state === 'fight') {
+    marks();
+    cues(dt);
+  }
   hud.updateNumbers(dt, camera);
 }
 

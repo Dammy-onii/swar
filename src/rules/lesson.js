@@ -41,12 +41,12 @@ export const LESSON = [
     say: 'Raise your ward to throw shots back. Hold it to keep it up. Press',
     keys: ['Right click'],
     shows: ['ward'],
+    fires: true,
     goal: 1,
     count: (s) => s.wards,
   },
   {
-    say: 'Weave an Ice Lance, then click to cast it. Press',
-    keys: ['E', 'E'],
+    weave: true,
     shows: ['book', 'runes'],
     goal: 1,
     count: (s) => s.casts,
@@ -113,8 +113,7 @@ export const TRAINING = [
     count: (s) => s.strikes,
   },
   {
-    say: 'Weave two runes, then click to cast an Ice Lance. Press',
-    keys: ['E', 'E'],
+    weave: true,
     shows: ['book', 'runes'],
     foes: 1,
     goal: 1,
@@ -131,7 +130,11 @@ export const TRAINING = [
   },
 ];
 
-export function createLesson(steps = LESSON) {
+// `spell` is the first one this fighter knows: { name, keys }.
+export function createLesson(list = LESSON, spell = { name: 'Ice Lance', keys: ['E', 'E'] }) {
+  const steps = list.map((s) =>
+    s.weave ? { ...s, say: `Weave ${spell.name}, then click to cast it. Press`, keys: spell.keys } : s,
+  );
   const zero = () => ({
     flown: 0,
     climbed: 0,
@@ -192,7 +195,7 @@ export function createLesson(steps = LESSON) {
         if (e.type === 'roll') seen.rolls++;
         if (e.type === 'surge') seen.surges++;
         if (e.type === 'ward') seen.wards++;
-        if (e.type === 'cast') seen.casts++;
+        if (e.type === 'cast' || e.type === 'trick') seen.casts++;
       }
       if (steps[step].count(seen) >= steps[step].goal) rest = 0.7;
       return false;

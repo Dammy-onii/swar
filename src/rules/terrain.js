@@ -1,10 +1,9 @@
 // The forest valley under the sky: its hills, river, trees and boulders. Plain numbers, no drawing,
 // so the rules and the picture always agree on where the ground is. `setLand` swaps one land for another;
 // the same kind and seed always give the same place.
-const N = 145,
-  STEP = 5,
-  HALF = ((N - 1) * STEP) / 2;
-export const LAND = { n: N, step: STEP, half: HALF };
+// The same grid is stretched over wider lands, so a big one costs no more to draw than a small one.
+const N = 169;
+export const LAND = { n: N, step: 0, half: 0, radius: 0 }; // radius: where the storm stands
 export const WATER = -100.4;
 export const GLADE = 36; // the clearing in the middle, where duels begin
 export const CANOPY = -37; // nothing in the forest stands taller than this
@@ -84,7 +83,7 @@ function shape(x, z) {
   const d = Math.hypot(x, z);
   let h = SHAPES[land.kind](x, z);
   h += (-95.5 - h) * ease(72, 26, d); // level ground in the glade
-  h += ease(236, 345, d) * (land.kind === 'peaks' || land.kind === 'mesa' ? 6 : 20); // the rim
+  h += ease(LAND.radius - 64, LAND.radius + 45, d) * (land.kind === 'peaks' || land.kind === 'mesa' ? 6 : 20); // the rim
   const r = riverAt(x, z),
     bank = WATER + 1.5;
   h += (bank - h) * ease(38, 12, r) * 0.94;
@@ -93,8 +92,8 @@ function shape(x, z) {
 export const heights = new Float32Array(N * N);
 // Read from the same triangles that are drawn, so feet meet the ground exactly.
 export function groundAt(x, z) {
-  const u = Math.max(0, Math.min(N - 1.001, (x + HALF) / STEP)),
-    v = Math.max(0, Math.min(N - 1.001, (z + HALF) / STEP)),
+  const u = Math.max(0, Math.min(N - 1.001, (x + LAND.half) / LAND.step)),
+    v = Math.max(0, Math.min(N - 1.001, (z + LAND.half) / LAND.step)),
     i = u | 0,
     j = v | 0,
     f = u - i,
@@ -109,13 +108,13 @@ export function groundAt(x, z) {
 
 // What grows, or stands, in a land. h: least height and how much more; r, crown: share of the height; low: where the crown starts.
 export const SPECIES = [
-  { id: 'pine', h: [17, 11], r: 0.024, crown: 0.19, low: 0.22 },
-  { id: 'oak', h: [14, 8], r: 0.036, crown: 0.31, low: 0.36 },
-  { id: 'birch', h: [11, 5], r: 0.02, crown: 0.2, low: 0.4 },
+  { id: 'pine', h: [17, 11], r: 0.031, crown: 0.19, low: 0.22 },
+  { id: 'oak', h: [14, 8], r: 0.047, crown: 0.31, low: 0.36 },
+  { id: 'birch', h: [11, 5], r: 0.026, crown: 0.2, low: 0.4 },
   { id: 'cactus', h: [5, 4], r: 0.075, crown: 0, low: 1 },
-  { id: 'acacia', h: [9, 5], r: 0.03, crown: 0.42, low: 0.7 },
-  { id: 'snag', h: [9, 8], r: 0.03, crown: 0, low: 1 },
-  { id: 'willow', h: [11, 5], r: 0.036, crown: 0.36, low: 0.2 },
+  { id: 'acacia', h: [9, 5], r: 0.039, crown: 0.42, low: 0.7 },
+  { id: 'snag', h: [9, 8], r: 0.039, crown: 0, low: 1 },
+  { id: 'willow', h: [11, 5], r: 0.047, crown: 0.36, low: 0.2 },
   { id: 'column', h: [8, 13], r: 0.1, crown: 0, low: 1, hard: true },
 ];
 const [PINE, OAK, BIRCH, CACTUS, ACACIA, SNAG, WILLOW, COLUMN] = SPECIES.keys();
@@ -134,7 +133,8 @@ const WOODS = {
 // Never in the water, on the path or in the glade.
 export const trees = [],
   stones = [],
-  MOST_TREES = 3200;
+  bushes = [], // soft: you walk into them, and nobody sees you there
+  MOST_TREES = 4200;
 const CELL = 10,
   cells = new Map(),
   key = (i, j) => (i + 500) * 1000 + j + 500;
@@ -143,20 +143,27 @@ const file = (o) => {
   if (!cells.has(k)) cells.set(k, []);
   cells.get(k).push(o);
 };
+const thickets = new Map();
 export const wooded = (x, z) => S(x, z, 46, 5) * 0.7 + S(x, z, 17, 6) * 0.3;
 const GAP = 9;
 function plant() {
   trees.length = stones.length = 0;
   cells.clear();
+  thickets.clear();
+  bushes.length = 0;
   const [bare, thickness, who] = WOODS[land.kind],
-    roll = (i, j, k) => hash(i, j, k + land.seed * 7);
-  for (let i = -38; i <= 38; i++)
-    for (let j = -38; j <= 38; j++) {
+    roll = (i, j, k) => hash(i, j, k + land.seed * 7),
+    far = LAND.radius + 38,
+    wide = Math.ceil(far / GAP),
+    keep = 300 / LAND.radius; // wider lands grow a little thinner
+  for (let i = -wide; i <= wide; i++)
+    for (let j = -wide; j <= wide; j++) {
       const x = (i + (roll(i, j, 11) - 0.5) * 0.6) * GAP,
         z = (j + (roll(i, j, 12) - 0.5) * 0.6) * GAP,
         d = Math.hypot(x, z),
         q = roll(i, j, 13);
-      if (d > 338 || d < GLADE || riverAt(x, z) < 14.5 || pathAt(x, z) < 4.5) continue;
+      if (d > far || d < GLADE || (d > 150 && roll(i, j, 17) > keep) || riverAt(x, z) < 14.5 || pathAt(x, z) < 4.5)
+        continue;
       const thick = wooded(x, z);
       if (q > (thick - bare) * thickness) continue;
       const y = groundAt(x, z),
@@ -179,30 +186,52 @@ function plant() {
       t.top = t.y + h;
       if (t.top > CANOPY - 0.5 || trees.length >= MOST_TREES) continue;
       t.id = trees.length;
-      t.hp = (sp.hard ? 40 : 24) + t.r * 34;
+      t.hp = (sp.hard ? 40 : 22) + t.r * 28;
       trees.push(t);
       file(t);
     }
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < LAND.radius / 2; i++) {
     const a = roll(i, 1, 21) * 6.28,
-      d = 24 + Math.sqrt(roll(i, 2, 21)) * 290,
+      d = 24 + Math.sqrt(roll(i, 2, 21)) * (LAND.radius - 10),
       x = Math.cos(a) * d,
       z = Math.sin(a) * d,
-      r = 0.7 + roll(i, 3, 21) ** 3 * 2.6;
+      r = 0.9 + roll(i, 3, 21) ** 2.4 * 3;
     if (pathAt(x, z) < 3 + r || trees.some((t) => Math.hypot(t.x - x, t.z - z) < r + t.r + 1.5)) continue;
     const y = groundAt(x, z),
-      s = { stone: true, x, y: y - r * 0.25, z, r: r * 0.9, h: r, top: y + r * 0.62, turn: roll(i, 4, 21) * 6.28 };
+      s = { stone: true, x, y: y - r * 0.25, z, r: r * 0.9, h: r, top: y + r * 0.72, turn: roll(i, 4, 21) * 6.28 };
     s.id = trees.length + stones.length;
-    s.hp = 34 + r * 26;
+    s.hp = 26 + r * 20;
     stones.push(s);
     file(s);
   }
+  // Bushes grow in clumps of two to four, the first few round the clearing so there is always one within reach.
+  for (let i = 0; i < LAND.radius / 3; i++) {
+    const a = roll(i, 1, 31) * 6.28,
+      d = i < 7 ? 15 + roll(i, 2, 31) * 20 : 30 + Math.sqrt(roll(i, 2, 31)) * (LAND.radius - 45);
+    for (let j = 0; j < 2 + Math.floor(roll(i, 3, 31) * 3); j++) {
+      const b = roll(i, j, 32) * 6.28,
+        x = Math.cos(a) * d + Math.cos(b) * j * 2.3,
+        z = Math.sin(a) * d + Math.sin(b) * j * 2.3,
+        y = groundAt(x, z),
+        r = 1.9 + roll(i, j, 33) * 0.9;
+      if (y < WATER + 0.6 || riverAt(x, z) < 13 || pathAt(x, z) < 2.5 + r) continue;
+      if ([...rooted(x, z)].some((t) => Math.hypot(t.x - x, t.z - z) < t.r + (t.stone ? r : 1))) continue;
+      const o = { id: `bush${bushes.length}`, x, y, z, r, h: r * 0.45 + 1.5, turn: roll(i, j, 34) * 6.28 },
+        k = key(Math.floor(x / CELL), Math.floor(z / CELL));
+      bushes.push(o);
+      if (!thickets.has(k)) thickets.set(k, []);
+      thickets.get(k).push(o);
+    }
+  }
 }
-export function setLand(kind = 'forest', seed = 0) {
-  if (land.kind === kind && land.seed === seed) return false;
+export function setLand(kind = 'forest', seed = 0, radius = 300) {
+  if (land.kind === kind && land.seed === seed && LAND.radius === radius) return false;
+  const half = radius + 60;
+  Object.assign(LAND, { radius, half, step: (half * 2) / (N - 1) });
   const turn = seed * 2.399;
   Object.assign(land, { kind, seed, cos: Math.cos(turn), sin: Math.sin(turn), shift: seed * 1.7 });
-  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) heights[j * N + i] = shape(i * STEP - HALF, j * STEP - HALF);
+  for (let j = 0; j < N; j++)
+    for (let i = 0; i < N; i++) heights[j * N + i] = shape(i * LAND.step - half, j * LAND.step - half);
   plant();
   return true;
 }
@@ -218,6 +247,17 @@ export function* rooted(x, z, gone) {
       if (c) for (const t of c) if (!gone?.has(t.id)) yield t;
     }
 }
+export function* bushesNear(x, z, gone) {
+  const i = Math.floor(x / CELL),
+    j = Math.floor(z / CELL);
+  for (let a = i - 1; a <= i + 1; a++)
+    for (let b = j - 1; b <= j + 1; b++) for (const o of thickets.get(key(a, b)) ?? []) if (!gone?.has(o.id)) yield o;
+}
+export function inBush(m, gone) {
+  for (const b of bushesNear(m.x, m.z, gone))
+    if (m.y < b.y + b.h && Math.hypot(m.x - b.x, m.z - b.z) < b.r) return true;
+  return false;
+}
 export function inLeaves(m, gone) {
   if (m.y > CANOPY) return false;
   for (const t of rooted(m.x, m.z, gone))
@@ -230,7 +270,45 @@ export function inLeaves(m, gone) {
       return true;
   return false;
 }
-// How far a line runs before a trunk, a boulder, the water or the ground stops it, and which it was.
+// Where a line first enters a crown: a cone for a pine, a rounded mass for the rest. Nothing if it begins among the leaves,
+// so whoever hides there can still shoot out.
+function enterLeaves(t, a, dx, dy, dz) {
+  const low = t.y + t.h * t.low,
+    high = t.top,
+    x = a.x - t.x,
+    z = a.z - t.z;
+  let A, B, C;
+  if (t.kind === PINE) {
+    const k = (t.crown * 1.1) / (high - low),
+      y = high - a.y;
+    A = dx * dx + dz * dz - k * k * dy * dy;
+    B = x * dx + z * dz + k * k * y * dy;
+    C = x * x + z * z - k * k * y * y;
+  } else {
+    const r = t.crown * 0.9,
+      k = (r * 2) / (high - low),
+      y = (a.y - (low + high) / 2) * k,
+      v = dy * k;
+    A = dx * dx + dz * dz + v * v;
+    B = x * dx + z * dz + y * v;
+    C = x * x + z * z + y * y - r * r;
+  }
+  if (C < 0 && a.y > low && a.y < high) return Infinity;
+  const D = B * B - A * C;
+  let best = Infinity;
+  if (D > 0 && Math.abs(A) > 1e-9)
+    for (const q of [(-B - Math.sqrt(D)) / A, (-B + Math.sqrt(D)) / A]) {
+      const y = a.y + dy * q;
+      if (q > 0 && q < best && y >= low && y <= high) best = q;
+    }
+  if (t.kind === PINE && dy > 0 && a.y < low) {
+    // up through the flat underside of the cone
+    const q = (low - a.y) / dy;
+    if (q < best && Math.hypot(x + dx * q, z + dz * q) < t.crown * 1.1) best = q;
+  }
+  return best;
+}
+// How far a line runs before a trunk, a crown, a boulder, the water or the ground stops it, and which it was.
 export function openGround(a, dx, dy, dz, len, gone) {
   if (a.y > CANOPY && a.y + dy * len > CANOPY) return [len, null, null];
   let what = null,
@@ -242,21 +320,29 @@ export function openGround(a, dx, dy, dz, len, gone) {
     const x = a.x + dx * s,
       y = a.y + dy * s,
       z = a.z + dz * s;
-    if (flat > 1e-6)
-      for (const t of rooted(x, z, gone)) {
-        const ox = t.x - a.x,
-          oz = t.z - a.z,
-          near = (ox * dx + oz * dz) / flat,
-          off = ox * ox + oz * oz - near * near * flat;
-        if (near <= 0 || off > t.r * t.r) continue;
-        const hit = near - Math.sqrt((t.r * t.r - off) / flat),
-          h = a.y + dy * hit;
-        if (hit > 0 && hit < len && h < t.top && h > t.y) {
-          len = hit;
-          what = t.stone ? 'stone' : 'wood';
+    for (const t of rooted(x, z, gone)) {
+      if (t.crown) {
+        const q = enterLeaves(t, a, dx, dy, dz);
+        if (q < len) {
+          len = q;
+          what = 'leaves';
           root = t;
         }
       }
+      if (flat < 1e-6) continue;
+      const ox = t.x - a.x,
+        oz = t.z - a.z,
+        near = (ox * dx + oz * dz) / flat,
+        off = ox * ox + oz * oz - near * near * flat;
+      if (near <= 0 || off > t.r * t.r) continue;
+      const hit = near - Math.sqrt((t.r * t.r - off) / flat),
+        h = a.y + dy * hit;
+      if (hit > 0 && hit < len && h < t.top && h > t.y) {
+        len = hit;
+        what = t.stone ? 'stone' : 'wood';
+        root = t;
+      }
+    }
     if (s > len) break;
     const floor = Math.max(WATER, groundAt(x, z));
     if (y < floor) {

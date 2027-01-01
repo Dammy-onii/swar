@@ -1,20 +1,22 @@
 // How the game moves along: menus, duels, the tutorial, endless runs, pausing and results.
 import { BOONS, DUELS, PLAYER_HP } from '../rules/campaign.js';
 import { clearedLevel, earned } from '../rules/deeds.js';
-import { GIFTS, createDirector, createDrill, createScore, levelPlan, offer, rank } from '../rules/endless.js';
-import { TRAINING, createLesson } from '../rules/lesson.js';
+import { createDirector, createDrill, createScore, levelPlan, promote, rank } from '../rules/endless.js';
+import { DUEL_LEVEL, bookAt, freshBuild, learntAt } from '../rules/fighters.js';
+import { LESSON, TRAINING, createLesson } from '../rules/lesson.js';
+import { SPELLS } from '../rules/sim.js';
 import { play, setFighting } from '../shell/audio.js';
-import { duelBest, flag, records, saveRecords, saveTally, tally } from '../shell/settings.js';
-import { hud } from '../ui/hud.js';
+import { duelBest, flag, records, saveRecords, saveTally, setSetting, settings, tally } from '../shell/settings.js';
+import { KEYS, hud } from '../ui/hud.js';
 import * as pages from '../ui/menus.js';
 import { flown } from './air.js';
-import { arena, enter, fightMode, releaseMouse, setup } from './arena.js';
+import { arena, chosen, enter, fightMode, releaseMouse, setup } from './arena.js';
 import { bump, pan } from './camera.js';
 import { capture, clearInput, noEdge, onInput } from './input.js';
-import { go } from './journey.js';
+import { go, hurry } from './journey.js';
 import { cast } from './models.js';
 import { deedsPage, howPage, optionsPage, page, recordsPage } from './pages.js';
-import { fx, sky } from './scenery.js';
+import { army, fx, sky } from './scenery.js';
 import { game, lens } from './state.js';
 import { onDisplayLost, restoreSharpness, softwareDrawn } from './view.js';
 
@@ -22,13 +24,8 @@ function homePage() {
   page(
     pages.home(softwareDrawn),
     {
-      endless: () => startEndless(),
-      duels: () => {
-        game.boons = [];
-        game.losses = 0;
-        game.runTime = 0;
-        go(() => startDuel(0));
-      },
+      endless: () => characterPage('endless'),
+      duels: () => characterPage('duels'),
       tutorial: startTutorial,
       how: () => howPage(homePage, startTutorial),
       options: () => optionsPage(homePage),
@@ -36,6 +33,35 @@ function homePage() {
       deeds: () => deedsPage(homePage),
     },
     'front',
+  );
+}
+
+// Who to play as. `mode` is what starts once they are chosen.
+const MODES = {
+  endless: () => startEndless(),
+  duels: () => {
+    game.boons = [];
+    game.losses = 0;
+    game.runTime = 0;
+    go(() => startDuel(0));
+  },
+};
+function characterPage(mode) {
+  page(
+    pages.characters(mode),
+    {
+      back: homePage,
+      start: () => MODES[mode](),
+      choose: (el) => {
+        if (el.dataset.id === settings.character) return;
+        setSetting('character', el.dataset.id);
+        setup(0);
+        lens.cut = true;
+        play('switch');
+        characterPage(mode);
+      },
+    },
+    'character',
   );
 }
 
@@ -50,6 +76,11 @@ export function title() {
   game.lesson = null;
   game.runTime = 0;
   setup(0);
+  {
+    const { me } = game,
+      a = Math.atan2(me.ax, me.az) - 0.5; // the way the camera looks back from
+    army.parade(me.x - Math.sin(a) * 9 + Math.cos(a) * 1.5, me.z - Math.cos(a) * 9 - Math.sin(a) * 1.5, a - 0.75);
+  }
   hud.hide();
   hud.travel(null);
   fightMode(false);
@@ -79,8 +110,8 @@ export function startDuel(i, teach = false) {
   game.run = null;
   game.duel = i;
   game.tutorial = teach;
-  game.lesson = teach ? createLesson() : null;
-  setup(i);
+  game.lesson = teach ? createLesson(LESSON, firstSpell()) : null;
+  setup(i, teach);
   hud.begin(DUELS[i].foes);
   game.introT = teach ? 1.6 : 2.8;
   capture();
@@ -89,6 +120,8 @@ export function startDuel(i, teach = false) {
     hud.lesson(null);
     hud.callout(DUELS[i].title, DUELS[i].line);
     play('start');
+    const old = new Set(i ? bookAt(chosen(), DUEL_LEVEL[i - 1]) : []);
+    if (i && !game.losses) hud.brief(game.me.book.filter((id) => !old.has(id)).map(spellCard));
   }
   begin();
 }
@@ -108,7 +141,16 @@ export function skipLesson() {
 }
 
 hud.onSkip = skipLesson;
-Object.assign(onInput, { pause, skip: skipLesson });
+Object.assign(onInput, {
+  pause,
+  skip: skipLesson,
+  hurry,
+  // The list of controls, one key away in the middle of a fight.
+  help() {
+    pause();
+    howPage(pause, startTutorial);
+  },
+});
 
 export function endLesson() {
   hud.lesson(null);
@@ -139,10 +181,10 @@ export function startEndless(trained = flag.get('trained')) {
   game.tutorial = false;
   game.lesson = null;
   game.run = {
+    news: null, // what the last level earned, for the next card
     seed: Math.floor(Math.random() * 1e9),
     n: 1,
-    hp: null,
-    build: { hp: PLAYER_HP, mods: {} },
+    build: freshBuild(chosen(), PLAYER_HP),
     taken: [],
     won: [],
     best: records.table[0]?.score ?? 0,
@@ -162,7 +204,7 @@ export function startEndless(trained = flag.get('trained')) {
       game.run.director = createDrill(game.world, game.me);
       game.foes = game.run.director.foes;
       game.brains = game.run.director.brains;
-      game.lesson = createLesson(TRAINING);
+      game.lesson = createLesson(TRAINING, firstSpell());
       hud.begin([], 8);
       hud.lesson(game.lesson.steps);
       game.introT = 0.8;
@@ -171,7 +213,7 @@ export function startEndless(trained = flag.get('trained')) {
     {
       ...plan,
       over: 'First, a little training',
-      name: 'The Open Sky',
+      name: 'The Training Ground',
       note: 'Ten short steps, and nothing can hurt you. Press Enter whenever you want to skip ahead.',
     },
   );
@@ -179,22 +221,43 @@ export function startEndless(trained = flag.get('trained')) {
 
 function nextLevel() {
   const plan = levelPlan(game.run.n, game.run.seed);
-  go(() => {
-    arena();
-    enter(structuredClone(game.run.build));
-    game.me.hp = Math.min(game.me.maxHp, game.run.hp ?? game.me.maxHp);
-    game.me.mana = Math.max(60, game.run.mana ?? 0);
-    game.world.gale = plan.gale;
-    game.run.director = createDirector(game.world, game.me, plan);
-    game.foes = game.run.director.foes;
-    game.brains = game.run.director.brains;
-    hud.begin([], 8);
-    hud.lesson(null);
-    game.introT = 0.6;
-    play('start');
-    begin();
-  }, plan);
+  const fresh = learntAt(chosen(), game.run.n).map(spellCard);
+  go(
+    () => {
+      arena();
+      enter(structuredClone(game.run.build), game.run.n);
+      game.me.mana = Math.max(60, game.run.mana ?? 0);
+      game.world.gale = plan.gale;
+      game.run.director = createDirector(game.world, game.me, plan);
+      game.foes = game.run.director.foes;
+      game.brains = game.run.director.brains;
+      hud.begin([], 8);
+      hud.lesson(null);
+      game.introT = 0.6;
+      play('start');
+      begin();
+      hud.brief(fresh);
+      hud.callout(`Level ${game.run.n}`, goalOf(plan));
+    },
+    { ...plan, news: game.run.news, fresh },
+  );
 }
+
+// What there is to do, in so many words.
+const goalOf = ({ total, commanders, n }) =>
+  total === 1
+    ? 'Bring down the enemy'
+    : `Bring down all ${total} enemies${commanders ? ', and the commander first' : ''}${n === 1 ? '. Your health is the green bar' : ''}`;
+
+// A spell just learnt: shown on the card between levels, and again while you first have the chance to use it.
+function spellCard(id) {
+  return { id, ...SPELLS[id] };
+}
+// What training teaches you to cast: the first spell in this fighter's book.
+const firstSpell = () => {
+  const { name, runes } = SPELLS[bookAt(chosen(), 1)[0]];
+  return { name, keys: runes.map((r) => KEYS[r]) };
+};
 
 export function arrive(f) {
   game.models.set(f.id, cast(f.look, 1));
@@ -229,7 +292,6 @@ function cleared() {
   const s = game.run.score,
     { bonus, unhurt } = s.clear(game.run.n),
     n = game.run.n;
-  game.run.hp = game.me.hp + (game.me.maxHp - game.me.hp) * 0.4;
   game.run.mana = game.me.mana;
   play('win');
   if (!game.piloted) {
@@ -239,26 +301,14 @@ function cleared() {
     saveTally();
     reward();
   }
-  const pool = offer(game.run.taken, game.run.g, game.run.hp < game.me.maxHp * 0.7);
-  page(
-    pages.boons(
-      `Level ${n} cleared`,
-      `${pages.number(bonus)} points${unhurt ? `, and ${pages.number(unhurt)} more because nothing touched you` : ''}. Take one boon with you.`,
-      pool,
-    ),
-    {
-      take: (el) => {
-        const b = GIFTS.find((x) => x.id === el.dataset.id),
-          was = game.run.build.hp;
-        game.run.taken.push(b.id);
-        game.run.build.heal = 0;
-        b.apply(game.run.build);
-        game.run.hp = Math.min(game.run.build.hp, game.run.hp + (game.run.build.heal || game.run.build.hp - was));
-        game.run.n++;
-        nextLevel();
-      },
-    },
-  );
+  game.run.news = {
+    level: n,
+    bonus,
+    unhurt,
+    gains: promote(game.run.build, game.run.taken, game.run.g),
+  };
+  game.run.n++;
+  nextLevel();
 }
 
 // The run is over: keep what it earned, once.
@@ -351,10 +401,11 @@ function pauseMenu() {
 
 // For testing: straight to any level.
 export function jumpTo(n) {
-  if (!game.run) startEndless(true);
+  if (!game.run || game.run.settled) startEndless(true);
   game.lesson = null;
   hud.lesson(null);
   game.run.n = n;
+  game.run.news = null;
   nextLevel();
 }
 
@@ -373,10 +424,13 @@ export function finish(won) {
   fightMode(false);
   clearInput();
   hud.hide();
+  if (game.run && won) {
+    cleared(); // straight on, with the mouse still held
+    return;
+  }
   releaseMouse();
   if (game.run) {
-    if (won) cleared();
-    else over();
+    over();
     return;
   }
   if (won) game.losses = 0;

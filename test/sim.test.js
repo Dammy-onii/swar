@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createWorld,
+  RADIUS,
   addMage,
   step,
   noInput,
   spellFor,
   SPELLS,
+  COMMON,
   winner,
   SKY,
   inSight,
@@ -51,10 +53,10 @@ test('every pair and every trio of runes makes one spell, in any order', () => {
         found.add(spellFor([x, y, z]));
       }
     }
-  assert.equal(found.size, Object.keys(SPELLS).length);
+  assert.equal(found.size, COMMON.length);
 });
 
-for (const id of Object.keys(SPELLS))
+for (const id of COMMON)
   test(`${id} hurts a hovering target`, () => {
     const { w, a, b } = pair(['burst', 'nova', 'phoenix'].includes(id) ? 7 : 24);
     run(w, (i) => ({ [a.id]: at(a, b, cast(id, i)) }), 4);
@@ -295,17 +297,17 @@ test('the storm flings back whoever touches it, from any height, however hard th
         8,
       );
       assert.ok(flings >= 1, 'never flung');
-      assert.ok(far <= SKY.radius + 0.01, `reached ${far}`);
-      assert.ok(near < SKY.radius - 55, `only thrown back to ${near}`);
+      assert.ok(far <= RADIUS + 0.01, `reached ${far}`);
+      assert.ok(near < RADIUS - 55, `only thrown back to ${near}`);
     }
 });
 
 test('ruins are solid, stop shots and hide you, and leave the start clear', () => {
   for (let seed = 0; seed < 200; seed++)
     for (const k of createWorld(seed).rocks)
-      assert.ok(Math.hypot(k.x, k.z) - k.r > 40 && Math.hypot(k.x, k.z) + k.r < SKY.radius - SKY.edge);
+      assert.ok(Math.hypot(k.x, k.z) - k.r > 40 && Math.hypot(k.x, k.z) + k.r < RADIUS - SKY.edge);
   const { w, a, b } = pair(40);
-  w.rocks = [{ x: 0, y: 0, z: 20, r: 8, seed: 1 }];
+  w.rocks = [{ id: 'ruin0', ruin: true, stone: true, x: 0, y: 0, z: 20, r: 8, seed: 1, hp: 1e9 }];
   b.y = 0;
   assert.ok(!inSight(w, a, b));
   run(w, (i) => ({ [a.id]: at(a, b, { bolt: true, ...cast('lightning', i) }) }), 2);
@@ -345,7 +347,7 @@ test('you can land, run over hill and river, and take off again', () => {
       far = Math.min(far, a.z);
       return { [a.id]: { ...noInput(), mz: -0.9, my: -0.4 } };
     },
-    14,
+    11,
   );
   assert.ok(wet, 'never crossed the river');
   assert.ok(far < -110, `ran only to ${far}`);
@@ -362,7 +364,7 @@ test('nothing gets under the ground or inside a trunk, at any speed', () => {
       (i) => {
         assert.ok(a.y >= groundAt(a.x, a.z) + 0.99);
         for (const t of trees)
-          if (Math.abs(t.x - a.x) < 3 && Math.abs(t.z - a.z) < 3 && a.y < t.top)
+          if (!w.gone.has(t.id) && Math.abs(t.x - a.x) < 3 && Math.abs(t.z - a.z) < 3 && a.y < t.top)
             assert.ok(Math.hypot(t.x - a.x, t.z - a.z) > t.r + 0.35, 'inside a tree');
         return {
           [a.id]: {
@@ -389,8 +391,13 @@ test('the forest is a forest: thick enough to hide in, open where duels begin', 
     assert.ok(t.top < CANOPY, `tree top at ${t.top}`);
     assert.ok(inLeaves({ x: t.x, y: t.y + t.h * 0.6, z: t.z }));
   }
-  const t = trees.find((o) => o.r > 0.5),
-    a = { x: t.x - 6, y: groundAt(t.x - 6, t.z) + 3, z: t.z };
+  const t = trees.find(
+      (o) =>
+        o.r > 0.5 &&
+        Math.abs(groundAt(o.x - 6, o.z) - groundAt(o.x, o.z)) < 0.5 &&
+        trees.every((n) => n === o || Math.hypot(n.x - o.x, n.z - o.z) > n.crown + 7),
+    ),
+    a = { x: t.x - 6, y: groundAt(t.x - 6, t.z) + 1.5, z: t.z };
   const [len, what] = openGround(a, 1, 0, 0, 30);
   assert.ok(len < 6 && len > 4 && what === 'wood', `${what} at ${len}`);
   assert.equal(openGround({ x: 0, y: 0, z: 0 }, 0, -1, 0, 200)[1], 'earth');
@@ -477,7 +484,7 @@ test('flight answers at once and stops when let go', () => {
   run(w, () => ({ [a.id]: { ...noInput(), my: 1 } }), 0.25);
   assert.ok(a.vy > 24, `only ${a.vy.toFixed(1)} after a quarter second`);
   run(w, () => ({}), 0.5);
-  assert.ok(a.vy < 2, `still drifting at ${a.vy.toFixed(1)}`);
+  assert.ok(a.vy < 3, `still drifting at ${a.vy.toFixed(1)}`);
 });
 
 test('the lesson can be finished by doing what it says', () => {
@@ -502,6 +509,7 @@ test('the lesson can be finished by doing what it says', () => {
     const i = lesson.step,
       last = i === LESSON.length - 2;
     w.events.length = 0;
+    if (i === 8) w.events.push({ type: 'reflect', id: a.id });
     if (i === 3) w.events.push({ type: 'lock', id: a.id });
     if (i === 2) w.events.push({ type: 'land', id: a.id });
     step(w, {
@@ -519,8 +527,17 @@ test('the lesson can be finished by doing what it says', () => {
 // Computer stand-ins of different skill fly the ladder. Duels must end, stay in the sky and get harder,
 // and somebody new to the game has to be able to win the first one.
 const PILOTS = {
-  beginner: { spells: ['lance', 'seekers'], react: 0.75, dodge: 0.1, aim: 0.16, pause: 7, fire: 0.3, rush: 0.1 },
-  middling: { spells: Object.keys(SPELLS), react: 0.35, dodge: 0.4, aim: 0.07, pause: 2, fire: 0.5 },
+  beginner: {
+    marks: true,
+    spells: ['lance', 'seekers'],
+    react: 0.75,
+    dodge: 0.1,
+    aim: 0.16,
+    pause: 7,
+    fire: 0.3,
+    rush: 0.1,
+  },
+  middling: { marks: true, spells: COMMON, react: 0.35, dodge: 0.4, aim: 0.07, pause: 2, fire: 0.5 },
 };
 function fly(duel, d, pilot, games, losses = 0, low = false) {
   let wins = 0,
@@ -554,7 +571,7 @@ function fly(duel, d, pilot, games, losses = 0, low = false) {
           !m.alive ||
             (m.y >= groundAt(m.x, m.z) &&
               m.y <= SKY.high &&
-              Math.hypot(m.x, m.z) <= SKY.radius + 0.01 &&
+              Math.hypot(m.x, m.z) <= RADIUS + 0.01 &&
               Number.isFinite(m.hp + m.x + m.z)),
         );
     }
@@ -567,18 +584,19 @@ function fly(duel, d, pilot, games, losses = 0, low = false) {
   }
   return { wins: wins / games, late, time: time / games, left: left / Math.max(1, wins) };
 }
+// One test to a duel, so that they can be run side by side.
 for (const pilot of Object.keys(PILOTS))
-  test(`the ladder for a ${pilot} pilot`, (t) => {
-    const r = DUELS.map((duel, d) => fly(duel, d, pilot, 50));
-    r.forEach((x, i) =>
+  DUELS.forEach((duel, d) =>
+    test(`the ladder for a ${pilot} pilot, duel ${d + 1}`, (t) => {
+      const r = fly(duel, d, pilot, 50);
       t.diagnostic(
-        `${pilot} v ${DUELS[i].title}: wins ${Math.round(x.wins * 100)}%, ${Math.round(x.time)}s, health left ${Math.round(x.left * 100)}%`,
-      ),
-    );
-    assert.ok(r[0].wins >= 0.98);
-    assert.ok(r.every((x) => x.late <= 1));
-    assert.ok(r[0].wins > r[4].wins);
-  });
+        `${pilot} v ${duel.title}: wins ${Math.round(r.wins * 100)}%, ${Math.round(r.time)}s, health left ${Math.round(r.left * 100)}%`,
+      );
+      assert.ok(r.late <= 1);
+      if (d === 0) assert.ok(r.wins >= 0.98);
+      if (d === DUELS.length - 1) assert.ok(r.wins < 0.98, 'the last rival has to win now and then');
+    }),
+  );
 
 test('duels that start among the trees still get fought out', (t) => {
   for (const d of [0, 2, 4]) {

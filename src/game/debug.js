@@ -1,15 +1,16 @@
 // Handles for testing from the browser console. Left out of the built game.
 import { createBrain } from '../rules/ai.js';
-import { SPELLS } from '../rules/sim.js';
+import { COMMON } from '../rules/sim.js';
 import { startDuel, startEndless, startTutorial, skipLesson, jumpTo, title } from './flow.js';
 import { locked } from './input.js';
 import { advance } from './loop.js';
 import { cast, roster } from './models.js';
+import { detail } from '../world/detail.js';
 import { birds, forest, islands, sky, travel } from './scenery.js';
 import { aim, game } from './state.js';
-import { camera, composer, cost, renderer, scene } from './view.js';
+import { camera, composer, cost, renderer, scene, setDetail } from './view.js';
 
-const PILOT = { spells: Object.keys(SPELLS), melee: 0.5, surge: true, react: 0.2, dodge: 0.7, aim: 0.04, pause: 1.1 };
+const PILOT = { marks: true, spells: COMMON, melee: 0.5, surge: true, react: 0.2, dodge: 0.7, aim: 0.04, pause: 1.1 };
 
 export const swar = {
   startDuel,
@@ -42,6 +43,8 @@ export const swar = {
   scene,
   composer,
   camera,
+  detail,
+  setDetail,
   sky,
   forest,
   birds,

@@ -5,13 +5,16 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { onSetting, settings } from '../shell/settings.js';
 import { hud } from '../ui/hud.js';
-import { Grade } from '../world/grade.js';
+import { LEAST, detail } from '../world/detail.js';
+import { Grade, createBloom } from '../world/grade.js';
 import { game } from './state.js';
 
 export const canvas = document.getElementById('view');
 
 // How sharp a picture this machine can hold. 1 is one drawn pixel to each CSS pixel.
-const BUDGET = 11; // milliseconds of drawing per frame: about two thirds of what 60 a second allows
+const BUDGET = 13; // milliseconds of drawing per frame, out of the 16.7 that 60 a second allows
+const HEAVY = 7; // milliseconds spent on a frame whatever its size, above which some detail has to go
+const SOFTEST = 0.55;
 const sharpest = () => Math.min(devicePixelRatio, 1.5);
 let sharp = Math.min(1, sharpest());
 let costPerMegapixel = 0;
@@ -21,14 +24,33 @@ export const cost = () => ({ sharp, costPerMegapixel, costPerFrame });
 export const renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance' });
 export const scene = new THREE.Scene();
 export const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1200);
+const SMOOTH = devicePixelRatio > 1.4 ? 2 : 4; // samples to a pixel, for clean edges
 export const composer = new EffectComposer(
   renderer,
-  new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.SRGBColorSpace, samples: devicePixelRatio > 1.4 ? 2 : 4 }),
+  new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.SRGBColorSpace, samples: SMOOTH }),
 );
 const grade = new ShaderPass(Grade);
 export const G = grade.uniforms;
 composer.addPass(new RenderPass(scene, camera));
+const bloom = createBloom();
+composer.addPass(bloom);
 composer.addPass(grade);
+// How much fine detail is drawn. Whatever the setting says; or, left to itself, what this machine turned out to manage.
+const black = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1);
+black.needsUpdate = true;
+let usual = 0; // the level it settled on while loading
+export function setDetail(level) {
+  detail.level = Math.max(0, Math.min(LEAST, level));
+  bloom.enabled = detail.level < LEAST;
+  const samples = detail.level < LEAST ? SMOOTH : 0;
+  for (const t of [composer.renderTarget1, composer.renderTarget2])
+    if (t.samples !== samples) {
+      t.samples = samples;
+      t.dispose(); // made again, at the new setting, the next time it is drawn to
+    }
+  G.bloom.value = bloom.enabled ? bloom.texture : black;
+}
+setDetail(0);
 export const calm = matchMedia('(prefers-reduced-motion: reduce)');
 export const steadiness = () => (calm.matches ? 0 : settings.shake);
 
@@ -44,7 +66,7 @@ function resize() {
   if (fixed) sharp = Math.min(fixed, sharpest());
   else if (costPerMegapixel)
     sharp = Math.max(
-      0.6,
+      SOFTEST,
       Math.min(
         sharpest(),
         Math.sqrt(Math.max(2, BUDGET - costPerFrame) / costPerMegapixel / ((innerWidth * innerHeight) / 1e6)),
@@ -82,12 +104,16 @@ export const onDisplayLost = (tell) =>
     tell();
   });
 onSetting((k) => {
-  if (k === 'quality') resize();
+  if (!k || k === 'quality') {
+    resize();
+    setDetail({ low: 2, medium: 1, high: 0 }[settings.quality] ?? usual);
+  }
   hud.spells(settings.spells);
 });
 
-// If the machine falls behind anyway (heat, other apps), give up a little sharpness. Judged over a second.
-// Some browsers hold every page to 30 frames a second to save the battery; a blurrier picture won't help then.
+// If the machine falls behind anyway (heat, other apps), draw less. Fine detail goes first, a step a second, since it costs the
+// processor as well as the graphics card; then some sharpness, which only helps the graphics card. Some browsers hold every page
+// to 30 frames a second to save the battery; a blurrier picture won't help then, so it is given back.
 let paced = 0;
 let frames = 0;
 let measured = 0;
@@ -95,9 +121,10 @@ let cuts = 0;
 let fpsBefore = 0;
 let held = false;
 
-// Each fight starts from what the machine managed when it was first timed.
+// A new fight gets one step of detail back, in case whatever was slowing things down has gone.
 export function restoreSharpness() {
   cuts = 0;
+  if (settings.quality === 'auto') setDetail(Math.max(usual, detail.level - 1));
   if (costPerMegapixel > measured) {
     costPerMegapixel = measured;
     resize();
@@ -110,7 +137,9 @@ export function pace(real) {
   if (paced < 1) return;
   const fps = frames / paced;
   paced = frames = 0;
-  if (game.state === 'fight' && settings.quality === 'auto' && fps < 53 && sharp > 0.6 && costPerMegapixel && !held) {
+  if (game.state !== 'fight' || settings.quality !== 'auto' || fps >= 53) return;
+  if (detail.level < LEAST) setDetail(detail.level + (fps < 38 ? 2 : 1));
+  else if (sharp > SOFTEST && costPerMegapixel && !held) {
     if (!cuts) fpsBefore = fps;
     held = cuts === 3 && fps < fpsBefore * 1.1;
     cuts++;
@@ -146,4 +175,8 @@ export function measure() {
   costPerFrame = Math.max(0, t0 - costPerMegapixel * p0);
   measured = costPerMegapixel;
   resize();
+  // Too much before a single pixel is counted? Then say so, and whoever asked sets the stage again with less on it.
+  if (settings.quality !== 'auto' || costPerFrame < HEAVY || usual > 1) return true;
+  setDetail(++usual);
+  return false;
 }

@@ -4,9 +4,9 @@ import { MAX_SPEED, inCloud } from '../rules/sim.js';
 import { groundAt, rooted } from '../rules/terrain.js';
 import { play } from '../shell/audio.js';
 import { COLORS, TEAM } from '../world/look.js';
-import { bump, knock, pan } from './camera.js';
+import { bump, pan } from './camera.js';
 import { birds, forest, fx, sky } from './scenery.js';
-import { game } from './state.js';
+import { game, struckBy } from './state.js';
 import { camera } from './view.js';
 
 const glow = Object.fromEntries(
@@ -80,7 +80,7 @@ export function passing(dt) {
     if (s.team !== game.me.team && d < 6 && !heard.has(s.id)) {
       heard.add(s.id);
       play('whizz', pan(s));
-      bump(0.16);
+      struckBy(s.owner);
     }
     const big = s.type === 'blizzard' || s.type === 'maelstrom',
       key = `s${s.id}`;
@@ -136,7 +136,6 @@ export function passing(dt) {
       fx.wisps(m.x, m.y, m.z, m.vx, m.vy, m.vz, 12, 2.6);
       if (m === game.me) {
         play('cloud');
-        bump(0.14);
       }
     }
     const fast = v > MAX_SPEED * 1.42;
@@ -160,8 +159,7 @@ export function passing(dt) {
       if (d < 7 && rel > 30 && !game.me.strike && !m.strike) {
         passT = 0.9;
         play('rush', pan(m));
-        bump(0.3);
-        knock.set(m.vx, m.vy, m.vz).multiplyScalar(0.012);
+        bump(0.15);
       }
     }
   }

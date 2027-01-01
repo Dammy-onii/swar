@@ -1,5 +1,13 @@
 // The loading screen. Its markup and first styles sit in index.html, so it is there before anything else has arrived.
 const $ = (id) => document.getElementById(id);
+const TIPS = [
+  'Raise your ward at the last moment and a shot goes back harder than it came.',
+  'Two runes make a spell, three make a greater one.',
+  'Freeze a rival, then strike with fire or a finisher to shatter them.',
+  'Fell the commander first. Their troops are shielded until you do.',
+  'Your mana returns faster with your feet on the ground.',
+  'Trees hide you and stop shots, until they come down.',
+];
 let at = 0,
   creep = 0,
   slow = 0;
@@ -13,6 +21,7 @@ export const note = (text) => {
 };
 // While the download runs there is no telling how much is left, so the bar edges forward and never claims to be done.
 export function arriving() {
+  note(TIPS[Math.floor(Math.random() * TIPS.length)]);
   creep = setInterval(() => show(at + (0.4 - at) * 0.05), 120);
   slow = setTimeout(() => {
     note('Still coming. The first visit is the slowest; after that it is kept on your computer.');

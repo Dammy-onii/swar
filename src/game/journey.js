@@ -1,6 +1,7 @@
 // The card between places, and the building work it hides.
 import { noteFor, placeLine } from '../rules/endless.js';
 import { palette } from '../rules/seasons.js';
+import { RADIUS } from '../rules/sim.js';
 import { settings } from '../shell/settings.js';
 import { hud } from '../ui/hud.js';
 import { fightMode } from './arena.js';
@@ -18,7 +19,7 @@ export function go(then, plan = null) {
   hud.menu('');
   hud.hide();
   fightMode(false);
-  if (!plan && dressed === 'forest summer 0') {
+  if (!plan && dressed === `forest summer 0 ${RADIUS}`) {
     then();
     return;
   }
@@ -26,13 +27,26 @@ export function go(then, plan = null) {
   hud.travel({
     sky: look.sky,
     over: plan ? (plan.over ?? `Level ${plan.n}`) : 'Swar',
-    name: plan ? plan.name : 'Mosswater Valley',
+    name: plan ? plan.name : 'Mosswater Front',
     line: plan ? placeLine(plan) : 'Forest, summer',
     note,
+    news: plan?.news,
+    fresh: plan?.fresh,
   });
   game.state = 'travel';
-  trip = { work: travel(to.place, to.season, to.landSeed), then, t: 0, least: plan ? (note ? 3 : 1.6) : 0.8, k: 0 };
+  trip = {
+    work: travel(to.place, to.season, to.landSeed, to.radius),
+    then,
+    t: 0,
+    // long enough to read what is on the card; a key or a click goes on sooner
+    least: plan ? (note ? 3 : 1.6) + (plan.news ? 2 : 0) + (plan.fresh?.length ? 3.5 : 0) : 0.8,
+    k: 0,
+  };
 }
+
+export const hurry = () => {
+  if (trip && trip.t > 0.6) trip.least = 0;
+};
 
 // One frame of the journey. True on the frame it arrives.
 export function onTheWay(real) {
@@ -43,7 +57,7 @@ export function onTheWay(real) {
     if (done) trip.over = true;
     else trip.k = value ?? trip.k;
   }
-  hud.travelled(Math.min(trip.over ? 1 : trip.k, trip.t / trip.least));
+  hud.travelled(Math.min(trip.over ? 1 : trip.k, trip.t / (trip.least || 0.01)));
   if (trip.over && trip.t >= trip.least) {
     const { then } = trip;
     trip = null;

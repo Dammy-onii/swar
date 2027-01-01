@@ -36,6 +36,8 @@ export const aim = {
   yaw: 0,
   pitch: 0,
   lockFoe: null, // the rival the view follows, or null to look freely
+  attacker: null, // whoever last struck or shot at you
+  attackedAt: -99, // and when, by the world's clock
   onTarget: false,
   inReach: false, // close enough to strike
 };
@@ -53,4 +55,12 @@ export const lens = {
   swing: 0, // out to the side, to show your own beam
   brawl: 0, // 0 to 1: how much of a blade fight this is
   meleeT: 0,
+  at: { x: 0, y: 0, z: 0 }, // where the camera stands before anything shakes it
 };
+
+// Remembers who is going for you, so that locking on can find them.
+export function struckBy(id) {
+  if (!game.foes.some((f) => f.id === id)) return;
+  aim.attacker = id;
+  aim.attackedAt = game.world.time;
+}

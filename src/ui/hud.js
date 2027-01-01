@@ -2,11 +2,12 @@
 import {
   SPELLS,
   ELEMENTS,
+  leadsTo,
   spellFor,
   spellCost,
   dashCooldown,
+  rollCooldown,
   WARD_COOLDOWN,
-  ROLL_COOLDOWN,
   SURGE_AT,
 } from '../rules/sim.js';
 import { relabel } from './keys.js';
@@ -18,31 +19,45 @@ const PATHS = {
   storm: 'M14 1L4 14h7l-2 9 11-14h-7z',
 };
 
+// A rune in hand is a shield with its sign on it.
+const asShield = (e) =>
+  `<svg class="shield ${e}" viewBox="0 0 40 48" aria-hidden="true"><path fill="currentColor" d="M20 1l18 6v17q0 14-18 23Q2 38 2 24V7z"/><path fill="#14110f" d="M20 5l14 5v14q0 11-14 18Q6 35 6 24V10z"/><path fill="currentColor" transform="translate(7 10) scale(1.08)" d="${PATHS[e]}"/></svg>`;
+
 export const KEYS = { fire: 'Q', frost: 'E', storm: 'R' };
 export const rune = (e) =>
   `<svg class="rune ${e}" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="${PATHS[e]}"/></svg>`;
+const whole = (n) => Math.round(n).toLocaleString('en-GB');
 const setText = (el, t) => {
   if (el.textContent !== t) el.textContent = t;
 };
 
-// The list follows your hands: every pair to begin with, then what a third rune would turn yours into.
-const pairs = Object.keys(SPELLS).filter((id) => SPELLS[id].runes.length === 2),
-  slots = [...document.querySelectorAll('.slot')];
-const row = (id, runes) =>
-  `<li data-id="${id}">${runes.map((e) => `${rune(e)}<kbd>${KEYS[e]}</kbd>`).join('')}<b>${SPELLS[id].name}</b><em>${SPELLS[id].mana}</em></li>`;
+// The list follows your hands: every spell you know to begin with, then only those your runes can still become,
+// showing the keys that are left to press.
+const slots = [...document.querySelectorAll('.slot')];
+const keysOf = (runes) => runes.map((e) => `${rune(e)}<kbd>${KEYS[e]}</kbd>`).join('');
+const without = (runes, held) => {
+  const left = [...runes];
+  for (const e of held) left.splice(left.indexOf(e), 1);
+  return left;
+};
 let bookRows = [],
   bookKey = null;
-function book(runes) {
-  const key = runes.join();
+function book({ runes, book: known }) {
+  const key = `${known.join()}:${runes.join()}`;
   if (key === bookKey) return;
   bookKey = key;
-  const now = spellFor(runes);
-  $('book').innerHTML = !now
-    ? pairs.map((id) => row(id, SPELLS[id].runes)).join('')
-    : `<li class="cast" data-id="${now}"><kbd>Click</kbd><b>${SPELLS[now].name}</b><em>${SPELLS[now].mana}</em></li>` +
-      (runes.length === 2
-        ? `<li class="or">or add a third</li>${ELEMENTS.map((e) => row(spellFor([...runes, e]), [e])).join('')}`
-        : `<li class="or">${SPELLS[now].text}</li>`);
+  const ready = spellFor(runes, known),
+    open = known.filter((id) => id !== ready && leadsTo(runes, id));
+  $('book').innerHTML =
+    (ready
+      ? `<li class="cast" data-id="${ready}"><kbd>Click</kbd><b>${SPELLS[ready].name}</b><em>${SPELLS[ready].mana}</em></li><li class="or">${SPELLS[ready].text}</li>`
+      : '') +
+    open
+      .map(
+        (id) =>
+          `<li data-id="${id}">${keysOf(without(SPELLS[id].runes, runes))}<b>${SPELLS[id].name}</b><em>${SPELLS[id].mana}</em></li>`,
+      )
+      .join('');
   relabel($('book'));
   bookRows = [...$('book').querySelectorAll('[data-id]')];
 }
@@ -50,6 +65,17 @@ let foeRows = [],
   marks = [],
   bossId = null;
 const numbers = [];
+// What the ones not attacking are up to.
+const DOING = { watch: 'Watching, ', search: 'Searching, ', guard: 'Guarding, ', flank: 'Circling, ' };
+const scene = $('scene'); // the battlefield from the loading screen, kept for the cards between levels
+let briefing = 0;
+const spellLesson = (list) =>
+  `<small>${list.length > 1 ? 'New spells' : 'New spell'}</small>${list
+    .map(
+      (s) =>
+        `<h3>${s.name}</h3><p>${s.text}.</p><p class="keys-for">${keysOf(s.runes)}<span>then click. ${s.mana} mana</span></p>`,
+    )
+    .join('')}`;
 
 // Big monitors get a bigger interface, so it reads the same from the chair.
 const fitScreen = () => {
@@ -110,7 +136,7 @@ export const hud = {
       : '';
     foeRows = [...$('foes').children];
   },
-  mark(i, foe, x, y, size, distance, visible, angle, above, locked) {
+  mark(i, foe, x, y, size, distance, visible, angle, above, locked, threat) {
     const el = marks[i];
     if (!el) return;
     el.hidden = !foe.alive;
@@ -118,8 +144,10 @@ export const hud = {
     el.classList.toggle('away', !visible);
     el.classList.toggle('locked', locked);
     el.classList.toggle('danger', !!foe.casting || !!foe.beam);
+    el.classList.toggle('threat', !!threat);
     el.classList.toggle('chief', !!foe.aura);
     el.classList.toggle('led', !!foe.led);
+    el.classList.toggle('watching', foe.role === 'watch' && !threat);
     el.style.setProperty('--hp', foe.hp / foe.maxHp);
     el.style.transform = `translate(${x}px, ${y}px)`;
     el.style.setProperty('--s', `${size}px`);
@@ -132,7 +160,7 @@ export const hud = {
     }
     setText(
       el.children[1],
-      `${foe.led ? 'Shielded, ' : ''}${locked ? 'Locked, ' : ''}${Math.round(distance)} m${above > 5 ? ' ▲' : above < -5 ? ' ▼' : ''}`,
+      `${foe.led ? 'Shielded, ' : ''}${locked ? 'Locked, ' : threat ? 'Attacking you, ' : (DOING[foe.role] ?? '')}${Math.round(distance)} m${above > 5 ? ' ▲' : above < -5 ? ' ▼' : ''}`,
     );
   },
   // Confirms what your shot did: a cross for a hit, a closed ring for a ward.
@@ -195,10 +223,10 @@ export const hud = {
     g.clearRect(0, 0, s, s);
     g.beginPath();
     g.arc(h, h, h * 0.9, 0, 7);
-    g.fillStyle = '#0e1713b8';
+    g.fillStyle = '#14110fb8';
     g.fill();
     g.lineWidth = s * 0.028;
-    g.strokeStyle = me.edge > 0 ? '#ffc08a' : '#b9c2bd90';
+    g.strokeStyle = me.edge > 0 ? '#ffb27a' : '#a8281c';
     g.stroke();
     g.fillStyle = '#b9b59c';
     for (const o of rocks) {
@@ -235,9 +263,32 @@ export const hud = {
     g.lineTo(x - s * 0.038, y + s * 0.042);
     g.fill();
   },
-  hidden(on) {
-    const el = $('hidden');
-    if (el.hidden === on) el.hidden = !on;
+  // [kind, title, line], or null when you stand in the open.
+  hidden(what) {
+    const el = $('hidden'),
+      key = what?.join() ?? '';
+    if (el.dataset.k === key) return;
+    el.dataset.k = key;
+    el.hidden = !what;
+    if (what) {
+      el.className = what[0];
+      el.innerHTML = `${EYE}<b>${what[1]}</b><span>${what[2]}</span>`;
+    }
+  },
+  // A move that is open to you right now, under the reticle.
+  cue(html) {
+    const el = $('cue');
+    el.hidden = !html;
+    if (!html) return;
+    el.innerHTML = html;
+    relabel(el);
+  },
+  // A move you have just pulled off, by name.
+  move: (title, line) => flash('move', title, line),
+  // What the commander has just told the others to do.
+  order(title, line) {
+    clearTimeout(ordering);
+    ordering = setTimeout(() => flash('order', title, line), Math.max(0, calledAt + 1900 - performance.now()));
   },
   // Height tape: you, your rivals, and which way you are going.
   altitude(me, foes, sky, climb) {
@@ -276,15 +327,29 @@ export const hud = {
     if (!step) return;
     if (el.dataset.i !== step.say) {
       el.dataset.i = step.say;
-      el.innerHTML = `<p>${step.say} ${step.keys.map((k) => ((k.length > 3 && k === k.toLowerCase()) || k === 'or' ? k : `<kbd>${k}</kbd>`)).join(' ')}</p><div class="bar"><i class="now"></i></div><div class="foot"><small>${index + 1} of ${steps.length}</small><button data-do="skip">Skip <kbd>Enter</kbd></button></div>`;
+      el.innerHTML = `<p>${step.say} <span class="keys">${step.keys.map((k) => ((k.length > 3 && k === k.toLowerCase()) || k === 'or' ? k : `<kbd>${k}</kbd>`)).join(' ')}</span></p><div class="bar"><i class="now"></i></div><div class="foot"><small>${index + 1} of ${steps.length}</small><button data-do="skip">Skip <kbd>Enter</kbd></button></div>`;
       el.querySelector('button').onclick = () => this.onSkip?.();
     }
     el.querySelector('.now').style.transform = `scaleX(${progress})`;
+  },
+  // What you have just learnt, and how to cast it. It stays up for the first part of the fight, clear of the middle.
+  brief(list) {
+    const el = $('brief');
+    clearTimeout(briefing);
+    el.hidden = !list?.length;
+    if (!list?.length) return;
+    el.innerHTML = spellLesson(list);
+    relabel(el);
+    el.style.animation = 'none';
+    void el.offsetWidth;
+    el.style.animation = '';
+    briefing = setTimeout(() => this.brief(null), 12000);
   },
   onSkip: null,
   hide() {
     $('hud').hidden = true;
     $('callout').classList.remove('show');
+    this.brief(null);
   },
   show() {
     $('hud').hidden = false;
@@ -322,26 +387,35 @@ export const hud = {
     const bar = document.querySelector('#self .mana');
     bar.classList.toggle('full', me.mana >= SURGE_AT || me.surge);
     bar.classList.toggle('gather', me.gathering);
-    setText($('hpText'), `${Math.ceil(me.hp)} / ${me.maxHp}`);
+    const health = document.querySelector('#self .hp');
+    health.style.setProperty('--tick', `${2500 / me.maxHp}%`); // a notch for every 25
+    health.classList.toggle('low', me.hp < me.maxHp * 0.3);
+    setText($('hpText'), `${Math.ceil(me.hp)} / ${me.maxHp} health`);
     document.querySelector('#self .mana i').style.transform = `scaleX(${me.mana / me.maxMana})`;
     slots.forEach((s, i) => {
       const e = me.runes[i] ?? '';
       if (s.dataset.e !== e) {
         s.dataset.e = e;
         s.className = `slot ${e ? `on ${e}` : ''}`;
-        s.innerHTML = e ? rune(e) : '';
+        s.innerHTML = e ? asShield(e) : '';
       }
     });
-    book(me.runes);
-    const spell = spellFor(me.runes),
+    book(me);
+    const spell = spellFor(me.runes, me.book),
       cost = (id) => spellCost(me, id);
     setText(
       $('spell'),
       spell
         ? `${SPELLS[spell].name}, ${Math.ceil(cost(spell))} mana`
-        : me.runes.length
-          ? 'Strike to light your blade'
-          : '',
+        : me.runes.length === 1
+          ? 'F to strike with it'
+          : me.runes.length
+            ? 'One more rune'
+            : me.charge
+              ? `${me.charge.n} charged bolt${me.charge.n > 1 ? 's' : ''}`
+              : me.magic?.triple > 0
+                ? `Bullet Storm ${Math.ceil(me.magic.triple)}`
+                : '',
     );
     $('spell').classList.toggle('short', !!spell && me.mana < cost(spell));
     for (const li of bookRows) {
@@ -349,7 +423,7 @@ export const hud = {
     }
     for (const [id, left, total] of [
       ['dash', me.dashCd, dashCooldown(me)],
-      ['roll', me.rollCd, ROLL_COOLDOWN],
+      ['roll', me.rollCd, rollCooldown(me)],
       ['ward', me.wardCd, WARD_COOLDOWN],
       ['surge', me.surge ? 0 : SURGE_AT - me.mana, SURGE_AT],
     ]) {
@@ -391,6 +465,7 @@ export const hud = {
     }
   },
   callout(title, line = '') {
+    calledAt = performance.now();
     const c = $('callout');
     c.textContent = title;
     if (line) {
@@ -440,7 +515,7 @@ export const hud = {
       return true;
     }
     const n = /^(Digit|Numpad)([1-3])$/.exec(e.code),
-      card = n && m.querySelectorAll('.boons button')[n[2] - 1];
+      card = n && m.querySelectorAll('.boons button, .fighters button')[n[2] - 1];
     if (card) {
       card.click();
       return true;
@@ -465,7 +540,14 @@ export const hud = {
     el.hidden = false;
     el.classList.remove('gone');
     el.style.background = `linear-gradient(${card.sky.gap}, ${card.sky.mid} 45%, ${card.sky.low})`;
-    el.innerHTML = `<div><small>${card.over}</small><h2>${card.name}</h2><p>${card.line}</p>${card.note ? `<p class="note">${card.note}</p>` : ''}<div class="bar"><i class="now"></i></div></div>`;
+    const { news, fresh } = card;
+    el.innerHTML = `<div class="road"><div class="where">${
+      news
+        ? `<p class="cleared"><b>Level ${news.level} cleared</b> ${whole(news.bonus)} points${news.unhurt ? `, and ${whole(news.unhurt)} more because nothing touched you` : ''}</p><ul class="gains" aria-label="What you gained">${news.gains.map((x, i) => `<li class="${x.gift ? 'gift' : ''}" style="animation-delay:${0.15 + i * 0.12}s"><b>${x.name}</b><span>${x.text}</span></li>`).join('')}</ul>`
+        : ''
+    }<small>${card.over}</small><h2>${card.name}</h2><p>${card.line}</p>${card.note ? `<p class="note">${card.note}</p>` : ''}</div>${fresh?.length ? `<section class="fresh">${spellLesson(fresh)}</section>` : ''}</div><div class="bar"><i class="now"></i></div><p class="hurry"><kbd>Enter</kbd> to go now</p>`;
+    if (scene) el.prepend(scene);
+    relabel(el);
   },
   travelled(k) {
     const b = $('travel').querySelector('.now');
@@ -492,18 +574,30 @@ export const hud = {
     $('book').hidden = !on;
   },
 };
-let acts = {};
+const flash = (id, title, line) => {
+  const el = $(id);
+  el.innerHTML = `<b>${title}</b><span>${line}</span>`;
+  el.classList.remove('show');
+  void el.offsetWidth;
+  el.classList.add('show');
+};
+const EYE =
+  '<svg viewBox="0 0 32 20" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M1 10Q8 1 16 1t15 9q-7 9-15 9T1 10zm15-6a6 6 0 1 0 0 12 6 6 0 0 0 0-12zm0 3a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/></svg>';
+let acts = {},
+  ordering = 0,
+  calledAt = -1e4; // when the big words in the middle last came up, so an order can wait for them to go
 const awards = [];
 
 export const CONTROLS = `<dl class="keys">
   <dt><kbd>Mouse</kbd></dt><dd>Look and aim, any way you like. Arrow keys look too</dd>
   <dt><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></dt><dd>Run and fly. W goes where you look, Shift climbs, C comes down to land</dd>
   <dt><kbd>Hold click</kbd></dt><dd>Fire. Up close, it swings your blade</dd>
-  <dt><kbd>F</kbd></dt><dd>Strike. Lunges from 18 m, and three make a chain</dd>
-  <dt>${ELEMENTS.map((e) => `${rune(e)}<kbd>${KEYS[e]}</kbd>`).join('')}</dt><dd>Weave two or three runes, then click to cast</dd>
+  <dt><kbd>F</kbd></dt><dd>Strike. Lunges from 18 m, and three make a chain. Hold Shift or C on the third for a Rising or Falling Star</dd>
+  <dt>${ELEMENTS.map((e) => `${rune(e)}<kbd>${KEYS[e]}</kbd>`).join('')}</dt><dd>Press the runes of a spell in any order, then click to cast. The spells you know are listed bottom left</dd>
   <dt><kbd>Space</kbd></dt><dd>Dash. Keep holding to boost on mana</dd>
   <dt><kbd>A A</kbd><kbd>D D</kbd><kbd>S S</kbd></dt><dd>Roll, or X for any direction. Slips shots</dd>
-  <dt><kbd>Right click</kbd></dt><dd>Ward. Hold it to keep it up on mana</dd>
+  <dt><kbd>Right click</kbd></dt><dd>Ward. Just before a shot lands, it sends the shot back. Hold it to keep it up on mana</dd>
   <dt><kbd>G</kbd></dt><dd>Surge, when your mana is full</dd>
-  <dt><kbd>T</kbd><kbd>Tab</kbd></dt><dd>Lock the view on a rival, or let go. Tab picks the next</dd>
+  <dt><kbd>T</kbd><kbd>Tab</kbd></dt><dd>Lock on to whoever you face, or let go. Tab takes whoever is attacking you, then the next one round</dd>
+  <dt><kbd>H</kbd></dt><dd>Show these controls in the middle of a fight</dd>
   <dt><kbd>Esc</kbd><kbd>M</kbd></dt><dd>Pause, mute</dd></dl>`;

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorld, addMage, step, noInput, SKY } from '../src/rules/sim.js';
+import { FIGHTERS, bookAt, fighter, freshBuild } from '../src/rules/fighters.js';
+import { createWorld, addMage, step, noInput, RADIUS } from '../src/rules/sim.js';
 import { createBrain, think } from '../src/rules/ai.js';
 import {
   levelPlan,
@@ -30,8 +31,18 @@ import {
 
 const DT = 1 / 60;
 const PILOTS = {
-  beginner: { spells: ['seekers', 'lance'], react: 0.6, dodge: 0.15, aim: 0.1, pause: 6, fire: 0.45, melee: 0.1 },
+  beginner: {
+    marks: true,
+    spells: ['seekers', 'lance'],
+    react: 0.6,
+    dodge: 0.15,
+    aim: 0.1,
+    pause: 6,
+    fire: 0.45,
+    melee: 0.1,
+  },
   middling: {
+    marks: true,
     spells: ['beam', 'lance', 'seekers', 'lightning', 'burst'],
     melee: 0.35,
     react: 0.32,
@@ -51,7 +62,7 @@ test('levels never run out, and each one is a level: a place, a season and someo
       `level ${n}`,
     );
     assert.ok(
-      SEASONS.includes(p.season) && p.name && Number.isFinite(p.health + p.damage) && p.most <= 6 && p.attackers <= 4,
+      SEASONS.includes(p.season) && p.name && Number.isFinite(p.health + p.damage) && p.most <= 8 && p.attackers <= 3,
     );
   }
 });
@@ -188,7 +199,7 @@ test('every land can be stood on, hides you, and leaves the glade clear', () => 
       m.mods.boost = 0;
       for (let i = 0; i < 60 * 12; i++) {
         step(w, { [m.id]: { ...noInput(), mx: Math.cos(seed + i / 300), mz: Math.sin(seed + i / 300), boost: true } });
-        assert.ok(m.y >= groundAt(m.x, m.z) + 0.99 && Math.hypot(m.x, m.z) <= SKY.radius);
+        assert.ok(m.y >= groundAt(m.x, m.z) + 0.99 && Math.hypot(m.x, m.z) <= RADIUS);
       }
       assert.ok(Math.hypot(m.x, m.z) > 15);
     }
@@ -204,19 +215,18 @@ test('every land can be stood on, hides you, and leaves the glade clear', () => 
 
 export function play(pilot, seed, most = 40) {
   const s = createScore();
-  let hp = 200,
-    n = 1,
+  let n = 1,
     time = 0;
   for (; n <= most; n++) {
     const plan = levelPlan(n, seed),
-      w = createWorld(seed * 31 + n);
+      w = createWorld(seed * 31 + n, plan.radius);
     w.bare = plan.place === 'sky';
     w.gale = plan.gale;
     w.lava = plan.place === 'ash';
     w.frozen = plan.season === 'winter' && !w.lava;
-    if (!w.bare) setLand(plan.place, plan.landSeed);
-    const me = addMage(w, { team: 0, z: 17, y: -30, hp: 200 });
-    me.hp = hp;
+    if (!w.bare) setLand(plan.place, plan.landSeed, plan.radius);
+    const who = Object.keys(FIGHTERS)[seed % 3];
+    const me = addMage(w, { team: 0, z: 17, y: -30, weapon: fighter(who).weapon, ...freshBuild(who, 200) });
     const mine = createBrain(PILOTS[pilot]),
       d = createDirector(w, me, plan);
     while (!d.done && me.alive && w.time < 300) {
@@ -232,7 +242,6 @@ export function play(pilot, seed, most = 40) {
     if (!me.alive) break;
     assert.ok(d.done, `level ${n} (${plan.place}) never ended: ${d.foes.filter((f) => f.alive).map((f) => f.kind)}`);
     s.clear(n);
-    hp = Math.min(200, me.hp + (200 - me.hp) * 0.4);
   }
   return { level: n, time, score: s.score };
 }
@@ -293,4 +302,21 @@ test('achievements: earned once, kept, and fed only by what the player did', () 
     earned(t).map((d) => d.id),
     ['lands', 'seasons'],
   );
+});
+
+test('every level leaves you with more health, more mana and something else', async () => {
+  const { promote } = await import('../src/rules/endless.js');
+  const build = { hp: 130, mods: {} },
+    taken = [],
+    g = { seed: 4 };
+  for (let n = 0; n < 40; n++) {
+    const { hp } = build,
+      mana = build.mods.maxMana ?? 100;
+    const gains = promote(build, taken, g);
+    assert.ok(build.hp > hp && build.mods.maxMana > mana);
+    assert.equal(gains.length, 4);
+    for (const x of gains) assert.ok(x.name && x.text);
+  }
+  assert.equal(taken.length, 40);
+  assert.ok(bookAt('moonvale', 41).length === FIGHTERS.moonvale.book.length);
 });

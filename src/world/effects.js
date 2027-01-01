@@ -1,15 +1,31 @@
 // Magic and air: tracers, beams, smoke trails, sonic rings, impact shards.
 import * as THREE from 'three';
-import { TEAM, COLORS, cel, ink } from './look.js';
-import { BEAM, MAX_SPEED, SPELLS } from '../rules/sim.js';
+import { by, detail } from './detail.js';
+import { TEAM, COLORS, cel, ink, flare } from './look.js';
+import {
+  clock,
+  createBraid,
+  createCracks,
+  createMoth,
+  createOrb,
+  createSeal,
+  createSpiral,
+  crystal,
+  writeSeal,
+} from './forms.js';
+import { groundAt } from '../rules/terrain.js';
+import { LIGHT } from '../rules/weapons.js';
+import { BEAM, GHOST, MAX_SPEED, SPELLS } from '../rules/sim.js';
 
 const soil = new THREE.Color('#7b6a48'),
   foam = new THREE.Color('#dfe9dc'),
   bark = new THREE.Color('#8a6643'),
   pale = new THREE.Color('#d8b47c');
+const time = clock;
 const rand = (a, b) => a + Math.random() * (b - a);
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
-const Z = V(0, 0, 1);
+const Z = V(0, 0, 1),
+  Y = V(0, 1, 0);
 const teamColor = TEAM.map((t) => new THREE.Color(t.glow)),
   coreColor = TEAM.map((t) => new THREE.Color(t.core));
 const air = new THREE.Color('#e9ead8'),
@@ -20,7 +36,6 @@ const air = new THREE.Color('#e9ead8'),
 
 // A blade of light: a strip from tail to head that always turns its face to the camera.
 const strip = new THREE.PlaneGeometry(2, 1, 1, 24).translate(0, 0.5, 0);
-const time = { value: 0 };
 const blade = (color) =>
   new THREE.ShaderMaterial({
     transparent: true,
@@ -73,8 +88,10 @@ const makeBeam = (color) => {
     m.renderOrder = 6;
     g.add(m);
   }
+  g.add(createBraid(color));
   return g;
 };
+const hornGeo = new THREE.TorusGeometry(0.3, 0.07, 8, 26, 4.2);
 const whiteHot = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 1.2, 1.2), fog: false });
 const hullMat = teamColor.map((color) => new THREE.MeshBasicMaterial({ color, side: THREE.BackSide, fog: false }));
 const bladeMat = teamColor.map((c) => blade(c)),
@@ -87,23 +104,71 @@ const halo = (color) => {
   const g = c.getContext('2d'),
     f = g.createRadialGradient(64, 64, 2, 64, 64, 64),
     h = `#${color.getHexString()}`;
+  // a small white heart in a long soft fall of colour
   f.addColorStop(0, '#fff');
-  f.addColorStop(0.24, '#fff');
-  f.addColorStop(0.36, `${h}ee`);
-  f.addColorStop(0.6, `${h}66`);
+  f.addColorStop(0.1, '#fff');
+  f.addColorStop(0.22, `${h}d8`);
+  f.addColorStop(0.42, `${h}66`);
+  f.addColorStop(0.7, `${h}1c`);
   f.addColorStop(1, `${h}00`);
   g.fillStyle = f;
   g.fillRect(0, 0, 128, 128);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  return new THREE.SpriteMaterial({ map: t, depthWrite: false, fog: false });
+  const m = new THREE.SpriteMaterial({ map: t, depthWrite: false, fog: false, blending: THREE.AdditiveBlending });
+  m.userData.hue = color;
+  return m;
 };
 const haloMat = teamColor.map(halo),
   flameHalo = halo(new THREE.Color('#ff8a1a'));
 const elColor = Object.fromEntries(Object.entries(COLORS).map(([k, v]) => [k, new THREE.Color(v)]));
 const elBlade = Object.fromEntries(Object.entries(elColor).map(([k, v]) => [k, blade(v)])),
   elHalo = Object.fromEntries(Object.entries(elColor).map(([k, v]) => [k, halo(v)]));
-const BLAST = { nova: 'frost', phoenix: 'fire', meteor: 'fire', blink: 'storm', maelstrom: 'storm' };
+const spark = new THREE.Color('#ffe0a0'),
+  fireball = new THREE.Color('#ff7a1c'),
+  soot = new THREE.Color('#3b3835'),
+  brass = new THREE.Color('#d9a648');
+const CASES = new Set(['rifle', 'longrifle']); // what throws out a spent case
+const scorchGeo = new THREE.CircleGeometry(1, 28);
+let scorchTex = null;
+function scorchMap() {
+  if (scorchTex) return scorchTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d'),
+    f = g.createRadialGradient(64, 64, 4, 64, 64, 50);
+  f.addColorStop(0, '#ffffff');
+  f.addColorStop(0.55, '#ffffffc0');
+  f.addColorStop(1, '#ffffff00');
+  g.fillStyle = f;
+  g.fillRect(0, 0, 128, 128);
+  // streaks thrown outward
+  g.strokeStyle = '#ffffff';
+  g.lineCap = 'round';
+  for (let i = 0; i < 26; i++) {
+    const a = i * 2.4,
+      r = 40 + ((i * 7) % 20);
+    g.globalAlpha = 0.5;
+    g.lineWidth = 2 + (i % 3);
+    g.beginPath();
+    g.moveTo(64 + Math.cos(a) * 26, 64 + Math.sin(a) * 26);
+    g.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r);
+    g.stroke();
+  }
+  return (scorchTex = new THREE.CanvasTexture(c));
+}
+const BLAST = {
+  nova: 'frost',
+  gale: 'storm',
+  moonfall: 'frost',
+  phoenix: 'fire',
+  meteor: 'fire',
+  blink: 'storm',
+  maelstrom: 'storm',
+  starspear: 'frost',
+  airburst: 'fire',
+  barrage: 'fire',
+};
 // A sweep of light: a crescent that wipes round and thins out.
 const crescentGeo = new THREE.RingGeometry(0.45, 1, 48, 1, 0, Math.PI * 2);
 const crescents = Array.from(
@@ -124,25 +189,71 @@ const crescents = Array.from(
 );
 let crescentNext = 0;
 
+// Four billows of smoke on one sheet: how thick in green, how brightly lit from above in red.
+function puffMap() {
+  const N = 128,
+    c = document.createElement('canvas');
+  c.width = c.height = N * 2;
+  const g = c.getContext('2d'),
+    data = g.createImageData(N * 2, N * 2);
+  for (let n = 0; n < 4; n++) {
+    const lumps = Array.from({ length: 15 }, (_, i) => {
+      const a = i * 2.4 + n * 1.7,
+        d = i ? 0.14 + 0.42 * ((i * 0.618 + n * 0.37) % 1) : 0;
+      return [Math.cos(a) * d, Math.sin(a) * d, (0.2 + 0.2 * ((i * 0.41 + n * 0.23) % 1)) * (1.25 - d)];
+    });
+    for (let y = 0; y < N; y++)
+      for (let x = 0; x < N; x++) {
+        const px = (x / N - 0.5) * 2,
+          py = (y / N - 0.5) * 2;
+        let thick = 0,
+          top = 0,
+          light = 0.5;
+        for (const [lx, ly, lr] of lumps) {
+          const dx = (px - lx) / lr,
+            dy = (py - ly) / lr,
+            h = 1 - dx * dx - dy * dy;
+          if (h <= 0) continue;
+          thick += h * 0.42;
+          const z = Math.sqrt(h) * lr;
+          if (z > top) {
+            top = z;
+            light = 0.5 - dy * 0.34 - dx * 0.14 + Math.sqrt(h) * 0.16;
+          }
+        }
+        const o = ((y + (n >> 1) * N) * N * 2 + x + (n & 1) * N) * 4;
+        data.data.set([Math.min(1, Math.max(0, light)) * 255, Math.min(1, thick) * 255, 0, 255], o);
+      }
+  }
+  g.putImageData(data, 0, 0);
+  return new THREE.CanvasTexture(c);
+}
+
 const MAX = 1800;
 function createParticles(scene) {
   const pos = new Float32Array(MAX * 3),
     col = new Float32Array(MAX * 4),
     size = new Float32Array(MAX),
     vel = new Float32Array(MAX * 3),
-    data = new Float32Array(MAX * 6);
+    data = new Float32Array(MAX * 6),
+    puff = new Float32Array(MAX); // which billow, turned how far; below zero for a spark
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   geo.setAttribute('tint', new THREE.BufferAttribute(col, 4));
   geo.setAttribute('size', new THREE.BufferAttribute(size, 1));
+  geo.setAttribute('puff', new THREE.BufferAttribute(puff, 1));
   const mat = new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
-    uniforms: { scale: { value: 500 } },
+    uniforms: { scale: { value: 500 }, map: { value: puffMap() } },
     vertexShader:
-      'attribute vec4 tint; attribute float size; uniform float scale; varying vec4 c; void main(){ c=tint; vec4 m=modelViewMatrix*vec4(position,1.); gl_PointSize=min(size*scale/-m.z,420.); gl_Position=size>0.?projectionMatrix*m:vec4(2.,2.,2.,1.); }',
-    fragmentShader:
-      'varying vec4 c; void main(){ float d=length(gl_PointCoord-.5)*2.; gl_FragColor=vec4(c.rgb,c.a*smoothstep(1.,.35,d)); }',
+      'attribute vec4 tint; attribute float size, puff; uniform float scale; varying vec4 c; varying float p; void main(){ c=tint; p=puff; vec4 m=modelViewMatrix*vec4(position,1.); gl_PointSize=min(size*scale/-m.z,420.); gl_Position=size>0.?projectionMatrix*m:vec4(2.,2.,2.,1.); }',
+    fragmentShader: `uniform sampler2D map; varying vec4 c; varying float p;
+      void main(){ vec2 q=gl_PointCoord-.5; float d=length(q)*2.; if(d>1.) discard;
+        if(p<0.){ gl_FragColor=vec4(mix(c.rgb,vec3(1.1),smoothstep(.45,.0,d)*.55),c.a*smoothstep(1.,.3,d)); return; }
+        float n=floor(p), a=(fract(p)-.5)*1.5; q=mat2(cos(a),sin(a),-sin(a),cos(a))*q*.96+.5;
+        vec2 t=texture2D(map,vec2((q.x+mod(n,2.))*.5,1.-(q.y+floor(n/2.))*.5)).rg;
+        gl_FragColor=vec4(c.rgb*mix(.5,1.22,t.r),c.a*smoothstep(.02,.95,t.g)*smoothstep(1.,.62,d)); }`,
   });
   const points = new THREE.Points(geo, mat);
   points.frustumCulled = false;
@@ -153,12 +264,14 @@ function createParticles(scene) {
     mat,
     // grow > 0 makes smoke that swells; otherwise a spark that shrinks away. Below zero it is gravity.
     emit(x, y, z, vx, vy, vz, life, s, color, alpha = 1, drag = 2, grow = 0) {
+      if (detail.level > 1 && Math.random() < by([0, 0, 0.35, 0.55])) return;
       const i = next;
       next = (next + 1) % MAX;
       pos.set([x, y, z], i * 3);
       vel.set([vx, vy, vz], i * 3);
       col.set([color.r, color.g, color.b, alpha], i * 4);
       data.set([life, life, s, drag, grow, alpha], i * 6);
+      puff[i] = grow > 0 ? Math.random() * 3.99 : -1;
     },
     update(dt) {
       for (let i = 0; i < MAX; i++) {
@@ -180,7 +293,7 @@ function createParticles(scene) {
         size[i] = data[d + 2] * (grow ? 1 + (1 - t) * grow : t);
         col[i * 4 + 3] = data[d + 5] * (grow ? t : Math.min(1, t * 2));
       }
-      for (const n of ['position', 'tint', 'size']) geo.attributes[n].needsUpdate = true;
+      for (const n of ['position', 'tint', 'size', 'puff']) geo.attributes[n].needsUpdate = true;
     },
   };
 }
@@ -265,47 +378,79 @@ function createTrail(scene) {
 
 // Streaks of air that stream past, so every direction of flight can be seen, up and down included.
 export function createWind(scene) {
-  const N = 150,
-    BOX = 34,
-    at = Array.from({ length: N }, () => V(rand(0, BOX), rand(0, BOX), rand(0, BOX)));
-  const pos = new Float32Array(N * 6),
-    al = new Float32Array(N * 2),
-    geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('al', new THREE.BufferAttribute(al, 1));
-  const lines = new THREE.LineSegments(
+  // Tapered, camera-facing ribbons make airspeed readable even against bright clouds.
+  const count = 150,
+    box = 34;
+  const seeds = Array.from({ length: count }, () => ({
+    p: V(rand(0, box), rand(0, box), rand(0, box)),
+    width: rand(0.025, 0.065),
+    length: rand(0.65, 1.5),
+  }));
+  const pos = new Float32Array(count * 4 * 3);
+  const alpha = new Float32Array(count * 4);
+  const indices = [];
+  for (let i = 0; i < count; i++) {
+    const n = i * 4;
+    indices.push(n, n + 1, n + 2, n + 1, n + 3, n + 2);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setIndex(indices);
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  geo.setAttribute('al', new THREE.BufferAttribute(alpha, 1).setUsage(THREE.DynamicDrawUsage));
+  const ribbons = new THREE.Mesh(
     geo,
     new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
+      side: THREE.DoubleSide,
       vertexShader:
         'attribute float al; varying float a; void main(){ a=al; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }',
-      fragmentShader: 'varying float a; void main(){ gl_FragColor=vec4(.92,.93,.84,a); }',
+      fragmentShader: 'varying float a; void main(){ gl_FragColor=vec4(.76,.92,1.,a); }',
     }),
   );
-  lines.frustumCulled = false;
-  lines.renderOrder = 3;
-  scene.add(lines);
-  const wrap = (v, c) => c + (((((v - c) / BOX + 0.5) % 1) + 1) % 1) * BOX - BOX / 2;
+  ribbons.frustumCulled = false;
+  ribbons.renderOrder = 3;
+  scene.add(ribbons);
+  const dir = V(),
+    at = V(),
+    side = V(),
+    toward = V(),
+    mid = V(),
+    point = V();
+  const wrap = (v, c) => c + (((((v - c) / box + 0.5) % 1) + 1) % 1) * box - box / 2;
   return (eye, m, on) => {
-    // What you feel is your own speed against the moving air, so a gust shows even while you hover.
     const ax = m.vx - (m.wx ?? 0) * 13,
       ay = m.vy,
       az = m.vz - (m.wz ?? 0) * 13;
-    const speed = Math.hypot(ax, ay, az) / MAX_SPEED,
-      k = on ? Math.max(0, Math.min(1, (speed - 0.1) * 1.2)) : 0;
-    lines.visible = k > 0;
-    if (!k) return;
-    for (let i = 0; i < N; i++) {
-      const x = wrap(at[i].x, eye.x),
-        y = wrap(at[i].y, eye.y),
-        z = wrap(at[i].z, eye.z),
-        d = Math.hypot(x - eye.x, y - eye.y, z - eye.z),
-        t = 0.055;
-      pos.set([x, y, z, x + ax * t, y + ay * t, z + az * t], i * 6);
-      al[i * 2] = 0;
-      al[i * 2 + 1] = k * 0.75 * Math.min(1, Math.max(0, (d - 2.5) / 3)) * Math.max(0, 1 - d / (BOX * 0.55));
-    }
+    const speed = Math.hypot(ax, ay, az) / MAX_SPEED;
+    const strength = on ? Math.max(0, Math.min(1, (speed - 0.1) * 1.2)) : 0;
+    ribbons.visible = strength > 0;
+    if (!strength) return;
+    dir.set(ax, ay, az).normalize();
+    seeds.forEach((seed, i) => {
+      at.set(wrap(seed.p.x, eye.x), wrap(seed.p.y, eye.y), wrap(seed.p.z, eye.z));
+      toward.copy(eye).sub(at);
+      const d = toward.length();
+      side
+        .crossVectors(dir, toward)
+        .normalize()
+        .multiplyScalar(seed.width * (0.5 + strength));
+      const len = (0.3 + strength * 2.8) * seed.length;
+      mid.copy(at).addScaledVector(dir, len * 0.48);
+      const vertices = [at, point.copy(mid).add(side)];
+      vertices[0].toArray(pos, i * 12);
+      vertices[1].toArray(pos, i * 12 + 3);
+      point
+        .copy(mid)
+        .sub(side)
+        .toArray(pos, i * 12 + 6);
+      point
+        .copy(at)
+        .addScaledVector(dir, len)
+        .toArray(pos, i * 12 + 9);
+      const a = strength * 0.72 * Math.min(1, Math.max(0, (d - 2.5) / 3)) * Math.max(0, 1 - d / (box * 0.55));
+      alpha.set([0, a, a, 0], i * 4);
+    });
     geo.attributes.position.needsUpdate = geo.attributes.al.needsUpdate = true;
   };
 }
@@ -355,9 +500,128 @@ export function createEffects(scene) {
     }
   };
   const ball = (at, mat, size, life) => {
+    if (size >= 2 && mat.userData.hue) {
+      // the strongest light about is the one everything near is lit by
+      const power = Math.min(2.4, size * 0.26);
+      if (power > flare.flareAt.value.w) {
+        flare.flareAt.value.set(at.x, at.y, at.z, power);
+        flare.flareHue.value.copy(mat.userData.hue);
+      }
+    }
+    // a flash close to the eye is kept small enough to see past
+    size = Math.min(size, viewer.distanceTo(at) * 0.62 + 0.6);
     const s = new THREE.Sprite(mat);
     s.position.copy(at);
     fade(s, life, (k) => s.scale.setScalar(size * (1 - k) + 0.001));
+  };
+
+  // A skin of light that swells and is gone.
+  const wave = (at, r, color, life = 0.45, rim = 0.9) => {
+    const m = createOrb(color, { rim, fill: 0.02 });
+    m.position.copy(at);
+    fade(m, life, (k) => {
+      m.scale.setScalar(0.3 + r * (1 - (1 - k) ** 3));
+      m.material.uniforms.k.value = (1 - k) ** 1.4;
+      if (k >= 0.97) m.material.dispose();
+    });
+  };
+  // Crystals that shoot up out of a point, stand a moment and shrink away.
+  const bloom = (at, n, size, life = 0.9, up = null) => {
+    for (let i = 0; i < n; i++) {
+      const c = crystal(),
+        o = spin();
+      if (up) o.addScaledVector(up, 1.1).normalize();
+      // Never straight into the lens: turn any that would be aside.
+      q.copy(viewer).sub(at);
+      const off = q.length();
+      q.normalize();
+      if (off < size * 1.8 + 2 && o.dot(q) > -0.15) o.addScaledVector(q, -0.3 - o.dot(q)).normalize();
+      c.position.copy(at).addScaledVector(o, size * 0.1);
+      c.quaternion.setFromUnitVectors(Y, o);
+      const long = size * rand(0.5, 1);
+      fade(c, life * rand(0.7, 1.15), (k) => {
+        const g = k < 0.14 ? k / 0.14 : k > 0.72 ? 1 - (k - 0.72) / 0.28 : 1;
+        c.scale.set(long * 1.25 * Math.max(0.01, g), long * Math.max(0.01, g), long * 1.25 * Math.max(0.01, g));
+      });
+    }
+  };
+  // Burning feathers: they burst out, slow, and rock down through the air.
+  const feathers = (at, n, speed, size = 1.3, life = 1.1) => {
+    for (let i = 0; i < n; i++) {
+      const o = spin(),
+        v = o.clone().multiplyScalar(speed * rand(0.4, 1)),
+        p = at.clone(),
+        m = streak(flameMat, at, o, size, 0.4 * size),
+        sway = rand(0, 6.28);
+      let was = 0;
+      fade(m, life * rand(0.7, 1.2), (k) => {
+        const dt = (k - was) * life;
+        was = k;
+        v.multiplyScalar(Math.exp(-3.4 * dt));
+        v.y -= 3 * dt;
+        p.addScaledVector(v, dt);
+        const a = Math.sin(k * 11 + sway) * k * 1.1;
+        q.set(
+          o.x * Math.cos(a) - o.z * Math.sin(a),
+          o.y * (1 - k) + Math.sin(a * 2) * 0.3,
+          o.x * Math.sin(a) + o.z * Math.cos(a),
+        );
+        m.position.copy(p);
+        m.quaternion.setFromUnitVectors(Z, q.normalize());
+        m.scale.set(0.4 * size * (1 - k * k), 0.4 * size, size * (1 - k * 0.55));
+      });
+    }
+  };
+  // A bird's two wings of flame, beating once round whoever they belong to.
+  const pinions = (at, dir, size, life, follow) => {
+    const side = V(dir.z, 0, -dir.x).normalize();
+    for (const s of [-1, 1])
+      for (let i = 0; i < 9; i++) {
+        // Feathers hang from an arched arm: long and level at the tip, short and drooping near the body.
+        const m = streak(flameMat, at, Y, size, 0.7),
+          t = 1 - i / 8,
+          long = size * (0.34 + t * 0.34);
+        fade(m, life, (k) => {
+          const open = 1 - (1 - Math.min(1, k * 4)) ** 3,
+            beat = Math.sin(Math.min(1, k * 1.5) * Math.PI * 1.5) * 0.45,
+            arm = t * size * 0.5 * open,
+            a = (-1.35 + t * 1.75) * open + beat * t;
+          m.position
+            .copy(follow?.position ?? at)
+            .addScaledVector(side, s * (0.25 + arm * Math.cos(beat * 0.6)))
+            .addScaledVector(Y, 0.35 + Math.sin(t * 2.3) * size * 0.2 * open + arm * Math.sin(beat * 0.6))
+            .addScaledVector(dir, -0.35 - t * 0.5);
+          q.copy(side)
+            .multiplyScalar(s * Math.cos(a))
+            .addScaledVector(Y, Math.sin(a))
+            .addScaledVector(dir, -0.2);
+          m.quaternion.setFromUnitVectors(Z, q.normalize());
+          m.scale.set(1.25 * (1 - k * k), 1.25, Math.max(0.01, long * open * (1 - k * k * 0.5)));
+        });
+      }
+  };
+  const seal = (at, dir, runes, r, life = 0.45) => {
+    const m = createSeal();
+    writeSeal(m, runes, 1);
+    m.position.copy(at);
+    m.quaternion.setFromUnitVectors(Z, dir);
+    fade(m, life, (k) => {
+      m.scale.setScalar(r * (1 + k * 1.5));
+      m.material.uniforms.gone.value = k;
+      if (k >= 0.97) m.material.dispose();
+    });
+  };
+  const cracks = (at, r, color) => {
+    const m = createCracks(color, (x, z) => groundAt(at.x + x * r, at.z + z * r) - at.y + 0.1);
+    m.position.copy(at);
+    m.scale.set(r, 1, r);
+    fade(m, 2.6, (k) => {
+      m.material.uniforms.k.value = k;
+      if (k >= 0.99) {
+        m.material.dispose();
+        m.geometry.dispose();
+      }
+    });
   };
 
   // Air punched into a ragged ring by a burst of speed.
@@ -421,15 +685,15 @@ export function createEffects(scene) {
     }
   };
 
-  const bolt = (a, b, team, eye) => {
+  const bolt = (a, b, team, eye, mat0 = bladeMat[team], forks = 3) => {
     const n = Math.round(a.distanceTo(b) / 3),
       dir = b.clone().sub(a),
       side = eye.clone().sub(a).cross(dir).normalize(),
       up = side.clone().cross(dir).normalize();
     for (const [w, spread, mat] of [
-      [0.75, 1.1, bladeMat[team]],
-      [0.35, 2.4, bladeMat[team]],
-      [0.3, 3.2, bladeMat[team]],
+      [0.75, 1.1, mat0],
+      [0.35, 2.4, mat0],
+      [0.3, 3.2, mat0],
     ]) {
       let p = a.clone();
       for (let i = 1; i <= n; i++) {
@@ -444,31 +708,64 @@ export function createEffects(scene) {
         p = q;
       }
     }
+    for (let i = 0; i < forks; i++) {
+      const from = a.clone().addScaledVector(dir, rand(0.2, 0.9)),
+        to = from.clone().addScaledVector(spin(), rand(3, 8));
+      bolt(from, to, team, eye, mat0, 0);
+    }
   };
 
   const shardGeo = new THREE.OctahedronGeometry(0.3).scale(0.55, 1.7, 0.55);
+  const rubble = cel('#4b4458'),
+    pitch = new THREE.MeshBasicMaterial({ color: '#07040c', fog: false });
   const iceShard = cel('#dff5ff', { emissive: '#4c8ba5', emissiveIntensity: 0.6 });
-  const stormGeo = new THREE.SphereGeometry(1, 28, 18),
-    stormMat = TEAM.map(
-      (t) => new THREE.MeshBasicMaterial({ color: t.glow, transparent: true, opacity: 0.12, depthWrite: false }),
-    );
+  const stormMat = TEAM.map(
+    (t) => new THREE.MeshBasicMaterial({ color: t.glow, transparent: true, opacity: 0.12, depthWrite: false }),
+  );
   const beamPool = teamColor.map(() => []);
   const spindleBall = new THREE.SphereGeometry(1, 20, 14),
     sunMat = new THREE.MeshBasicMaterial({ color: '#ff6a14', side: THREE.BackSide, fog: false });
   const makeShot = (s) => {
+    if (s.type === 'seeker') {
+      const g = createMoth(s.team);
+      scene.add(g);
+      return g;
+    }
+    if (s.type === 'orb') {
+      // a small moon, half in shadow, in a ring of its own light
+      const g = new THREE.Group(),
+        sp = new THREE.Sprite(s.el ? elHalo[s.el] : haloMat[s.team]);
+      sp.scale.setScalar(s.el ? 4.2 : 2.3); // carrying a spell, it burns in that spell's colour
+      const horn = new THREE.Mesh(hornGeo, whiteHot);
+      g.add(sp, horn);
+      scene.add(g);
+      return g;
+    }
     if (s.type === 'blizzard' || s.type === 'maelstrom') {
-      const g = new THREE.Group();
-      for (let i = 0; i < 26; i++) {
-        const m = new THREE.Mesh(shardGeo, iceShard);
+      const g = new THREE.Group(),
+        storm = s.type === 'maelstrom';
+      for (let i = 0; i < (storm ? 14 : 22); i++) {
+        const m = new THREE.Mesh(shardGeo, storm ? rubble : iceShard);
         m.add(new THREE.Mesh(shardGeo, ink));
         m.userData = { a: rand(0, 6.28), r: rand(0.25, 0.95) * s.r, y: rand(-0.75, 0.75) * s.r, s: rand(1.6, 3.4) };
         m.scale.setScalar(rand(0.6, 1.9));
         g.add(m);
       }
-      const edge = new THREE.Mesh(stormGeo, stormMat[s.team]);
+      const edge = createOrb(
+        storm ? COLORS.storm : TEAM[s.team].glow,
+        storm ? { fill: 0.04 } : { fill: 0.07, bands: 5 },
+      );
       edge.scale.setScalar(s.r);
       edge.userData.edge = true;
       g.add(edge);
+      if (storm) {
+        const disk = createSpiral(COLORS.storm),
+          heart = new THREE.Mesh(spindleBall, pitch);
+        disk.scale.setScalar(s.r * 1.15);
+        heart.scale.setScalar(s.r * 0.17);
+        disk.userData.edge = heart.userData.edge = true;
+        g.add(disk, heart);
+      }
       scene.add(g);
       return g;
     }
@@ -506,9 +803,15 @@ export function createEffects(scene) {
           ? [3.4, 0.34]
           : s.type === 'lance'
             ? [11, 1.05]
-            : s.type === 'seeker'
-              ? [2.6, 0.62]
-              : [6.5, 0.5];
+            : s.type === 'longshot'
+              ? [26, 0.9]
+              : s.type === 'starspear'
+                ? [13, 1.3]
+                : s.type === 'airburst'
+                  ? [8, 1.2]
+                  : s.type === 'ball'
+                    ? [s.full ? 7 : 5, s.full ? 0.42 : 0.2]
+                    : [6.5, 0.5];
     const m = streak(s.type === 'hail' ? iceMat : s.el ? elBlade[s.el] : bladeMat[s.team], V(s.x, s.y, s.z), Z, len, w);
     m.userData = { len, w, from: V(s.x, s.y, s.z) };
     m.renderOrder = 4;
@@ -520,6 +823,16 @@ export function createEffects(scene) {
     core.frustumCulled = hull.frustumCulled = false;
     m.add(core, hull);
     if (s.type === 'lance') {
+      // a whole branch of ice, not just a spear
+      for (let i = 0; i < 7; i++) {
+        const c = crystal(),
+          a = i * 2.4;
+        c.position.set(0, 0, 0.55 + i * 0.055);
+        c.quaternion.setFromUnitVectors(Y, V(Math.cos(a), Math.sin(a), -0.9).normalize());
+        c.scale.set(0.9, 0.95 - i * 0.07, 0.9);
+        c.userData.twig = true;
+        m.add(c);
+      }
       const o = streak(iceMat, V(), Z, 1, 1);
       o.position.set(0, 0, 0);
       o.scale.set(0.55, 0.55, 1.05);
@@ -543,11 +856,157 @@ export function createEffects(scene) {
       mat.uniforms.k.value = k;
     });
   };
+  // A copy of a mage as they stood, in one flat colour.
+  const likeness = (model, team) => {
+    const mat = new THREE.MeshBasicMaterial({
+        color: TEAM[team].glow,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+      }),
+      g = new THREE.Group(),
+      frozen = [],
+      was = model.root.matrixWorld;
+    g.position.setFromMatrixPosition(was);
+    const back = new THREE.Matrix4().makeTranslation(-g.position.x, -g.position.y, -g.position.z);
+    model.root.traverseVisible((o) => {
+      if (!o.isMesh || o.isInstancedMesh || o.material === ink || o.material.transparent || !o.geometry.index) return;
+      let m;
+      if (o.isSkinnedMesh) {
+        // its joints stay as they were at this moment
+        const joints = o.skeleton.bones.map((b) => {
+          const j = new THREE.Bone();
+          j.matrixWorld.copy(b.matrixWorld);
+          return j;
+        });
+        m = new THREE.SkinnedMesh(o.geometry, mat);
+        m.bind(new THREE.Skeleton(joints, o.skeleton.boneInverses), o.bindMatrix);
+        m.frustumCulled = false;
+        frozen.push(m.skeleton);
+      } else m = new THREE.Mesh(o.geometry, mat);
+      m.matrixAutoUpdate = false;
+      m.matrix.multiplyMatrices(back, o.matrixWorld);
+      g.add(m);
+    });
+    g.userData.frozen = frozen;
+    g.userData.mat = mat;
+    scene.add(g);
+    return g;
+  };
+  // Burnt ground where something heavy has burst. The oldest is used again.
+  const scorches = Array.from({ length: 14 }, () => {
+    const m = new THREE.Mesh(
+      scorchGeo,
+      new THREE.MeshBasicMaterial({
+        map: scorchMap(),
+        color: '#0d0a08',
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+    );
+    m.visible = false;
+    m.renderOrder = 1;
+    scene.add(m);
+    return { m, left: 0 };
+  });
+  let burnt = 0,
+    flat = true; // nothing but air below
+  const scorch = (x, z, r) => {
+    const s = scorches[burnt++ % scorches.length],
+      y = groundAt(x, z);
+    s.left = 26;
+    s.m.visible = true;
+    s.m.position.set(x, y + 0.07, z);
+    s.m.quaternion.setFromUnitVectors(
+      Z,
+      V(groundAt(x - 1, z) - groundAt(x + 1, z), 2, groundAt(x, z - 1) - groundAt(x, z + 1)).normalize(),
+    );
+    s.m.scale.setScalar(r);
+  };
+  // What a battle leaves in the air: spent cases, burning scraps, earth thrown up.
+  const embers = (at, n, speed, life = 1.3) => {
+    for (let i = 0; i < n; i++) {
+      const o = spin(),
+        v = speed * rand(0.3, 1);
+      P.emit(
+        at.x,
+        at.y,
+        at.z,
+        o.x * v,
+        o.y * v * 0.8 + 3,
+        o.z * v,
+        life * rand(0.5, 1.2),
+        rand(0.1, 0.24),
+        i % 3 ? elColor.fire : spark,
+        1,
+        1.1,
+        -4,
+      );
+    }
+  };
+  const battle = (e, model, at) => {
+    if (e.type === 'bolt' && CASES.has(e.weapon)) {
+      const h = Math.hypot(e.ax, e.az) || 1,
+        m = model.muzzle();
+      P.emit(
+        m.x - e.ax * 0.9,
+        m.y - e.ay * 0.9 + 0.05,
+        m.z - e.az * 0.9,
+        (-e.az / h) * rand(2, 4),
+        rand(2, 4),
+        (e.ax / h) * rand(2, 4),
+        0.7,
+        0.085,
+        brass,
+        1,
+        0.4,
+        -14,
+      );
+    } else if (e.type === 'blast') {
+      if (BLAST[e.kind] === 'fire') embers(at, 18, 6 + e.r * 1.4);
+      // near the ground it throws up earth and leaves a burn
+      const floor = flat ? -1e9 : groundAt(at.x, at.z);
+      if (at.y - floor < e.r * 0.8) {
+        scorch(at.x, at.z, e.r * 0.95);
+        for (let i = 0; i < 34; i++) {
+          const a = rand(0, 6.28),
+            v = rand(1, e.r * 0.9);
+          P.emit(
+            at.x + Math.cos(a) * 0.8,
+            floor + 0.3,
+            at.z + Math.sin(a) * 0.8,
+            Math.cos(a) * v,
+            rand(7, 9 + e.r * 1.5),
+            Math.sin(a) * v,
+            rand(0.7, 1.5),
+            rand(0.2, 0.62),
+            i % 3 ? soil : dusk,
+            1,
+            0.5,
+            -20,
+          );
+        }
+        smoke(at, 10, 5, 2.4, 2.4, dusk, 0.45);
+      }
+    } else if (e.type === 'strikehit') embers(at, e.last ? 16 : 6, 11, 0.5);
+    else if (e.type === 'surge') embers(at, 22, 12);
+    else if (e.type === 'perfect') sparks(at, 20, 16, 0.16, spark, 0.5);
+    else if (e.type === 'death') embers(at, 30, 13, 1.8);
+  };
   const drop = (g) => {
     g.removeFromParent();
+    for (const s of g.userData.frozen ?? []) s.dispose();
   };
   const d = V(),
-    q = V();
+    viewer = V(), // where the camera was last
+    q = V(),
+    origin = V(),
+    facing = new THREE.Matrix4(),
+    ghosts = new Map();
 
   return {
     particles: P,
@@ -579,12 +1038,54 @@ export function createEffects(scene) {
       ring(p, n, 6.5, 0.5, 0.8);
       ring(p, n, 3.6, 0.35, 0.6);
     },
+    // A bush blown to pieces.
+    leaves(e, color) {
+      for (let i = 0; i < 40; i++) {
+        const o = spin();
+        P.emit(
+          e.x + o.x * 1.6,
+          e.y + o.y * 0.9,
+          e.z + o.z * 1.6,
+          o.x * 9,
+          rand(1, 8),
+          o.z * 9,
+          rand(0.9, 2.2),
+          rand(0.18, 0.42),
+          color,
+          1,
+          1.8,
+          -6,
+        );
+      }
+    },
     // The forest: chips, falling trunks, footfalls, loose leaves.
     wreck(e, t, crown, leaf) {
       const p = V(e.x, e.y, e.z),
         out = V(-e.dx, 0.3, -e.dz),
-        n = e.type === 'fell' ? 26 : 7;
-      if (e.type === 'fell') p.y = t.y + 1.2;
+        fell = e.type === 'fell',
+        inLeaf = !e.stone && !fell && Math.hypot(e.x - t.x, e.z - t.z) > t.r * 1.7,
+        big = e.ruin ? 2.2 : 1,
+        n = inLeaf ? 0 : fell ? 26 * big : 7;
+      if (fell && !e.ruin) p.y = t.y + 1.2;
+      if (inLeaf)
+        // a shot spent in the crown tears a hole in it
+        for (let i = 0; i < 16; i++) {
+          const o = spin();
+          P.emit(
+            p.x + o.x * 0.6,
+            p.y + o.y * 0.6,
+            p.z + o.z * 0.6,
+            (o.x + out.x) * 5,
+            rand(0, 5),
+            (o.z + out.z) * 5,
+            rand(0.9, 2.2),
+            rand(0.2, 0.42),
+            leaf,
+            1,
+            1.8,
+            -5,
+          );
+        }
       for (let i = 0; i < n; i++) {
         const o = spin(),
           v = rand(4, e.type === 'fell' ? 15 : 9);
@@ -596,15 +1097,14 @@ export function createEffects(scene) {
           (o.y * 0.6 + 0.7) * v,
           (o.z * 0.7 + out.z) * v,
           rand(0.4, 1),
-          rand(0.14, e.stone && e.type === 'fell' ? 0.7 : 0.34),
+          rand(0.14, e.stone && fell ? 0.7 : 0.34) * big,
           e.stone ? stone : i % 3 ? bark : pale,
           1,
           0.8,
           -20,
         );
       }
-      if (e.stone)
-        smoke(p, e.type === 'fell' ? 22 : 4, e.type === 'fell' ? 9 : 3, e.type === 'fell' ? 2.4 : 1, 1.4, stone, 0.6);
+      if (e.stone) smoke(p, fell ? 22 * big : 4, fell ? 9 * big : 3, fell ? 2.4 * big : big, 1.4, stone, 0.6);
       else if (crown)
         for (let i = 0; i < (e.type === 'fell' ? 40 : 6); i++) {
           const o = spin();
@@ -690,6 +1190,7 @@ export function createEffects(scene) {
     },
     event(e, model, eye) {
       const at = V(e.x, e.y, e.z);
+      battle(e, model, at);
       if (e.type === 'slash') {
         const f = V(e.ax, e.ay, e.az),
           side = f
@@ -742,6 +1243,7 @@ export function createEffects(scene) {
         for (let i = 0; i < 2; i++) ring(at, spin(), 6, 0.5, 0.9, TEAM[model.team].glow);
       } else if (e.type === 'combo') {
         if (e.name === 'Shatter') {
+          bloom(at, 14, 2.4, 0.4);
           shards(at, iceMat, 18, 6, 0.5, 0.35);
           sparks(at, 40, 20, 0.3, frost, 0.9);
         } else if (e.name === 'Overload') {
@@ -753,13 +1255,72 @@ export function createEffects(scene) {
         }
       } else if (e.type === 'surge') {
         ball(at, haloMat[model.team], 9, 0.35);
+        wave(at, 8, TEAM[model.team].glow);
         for (let i = 0; i < 3; i++) ring(at, spin(), 8, 0.6, 0.9, TEAM[model.team].glow);
         sparks(at, 50, 18, 0.3, teamColor[model.team], 1);
+      } else if (e.type === 'blast' && e.kind === 'quake') {
+        cracks(at, e.r * 1.15, TEAM[e.team].glow);
+        ring(at.clone().addScaledVector(Y, 0.4), Y, e.r * 1.2, 0.5, 0.9);
+        smoke(at, 24, e.r * 1.5, 1.8, 1.3, soil, 0.6);
+        for (let i = 0; i < 26; i++) {
+          const a = rand(0, 6.28),
+            r = rand(1, e.r);
+          P.emit(
+            at.x + Math.cos(a) * r,
+            at.y + 0.3,
+            at.z + Math.sin(a) * r,
+            Math.cos(a) * 4,
+            rand(7, 17),
+            Math.sin(a) * 4,
+            rand(0.6, 1.1),
+            rand(0.25, 0.7),
+            i % 2 ? stone : soil,
+            1,
+            0.4,
+            -26,
+          );
+        }
+      } else if (e.type === 'chain') {
+        bolt(V(e.from.x, e.from.y, e.from.z), at, e.team, eye, elBlade.storm, 1);
+        ball(at, elHalo.storm, 4, 0.2);
+        sparks(at, 14, 14, 0.2, elColor.storm);
+      } else if (e.type === 'shards') {
+        bloom(at, 9, 2.6, 0.5);
+        shards(at, iceMat, 22, 11, 0.45, 0.32);
+      } else if (e.type === 'rise') {
+        pinions(
+          at,
+          V(model.root.matrixWorld.elements[8], 0, model.root.matrixWorld.elements[10]).normalize(),
+          8,
+          1.3,
+          model.root,
+        );
+        feathers(at, 34, 22, 1.6, 1.5);
+        wave(at, 9, COLORS.fire, 0.6);
+      } else if (e.type === 'caught') {
+        ring(at, spin(), 1.3, 0.25, 0.9, COLORS.frost);
+        sparks(at, 5, 4, 0.16, frost, 0.4);
+      } else if (e.type === 'order') {
+        // The commander's call goes out to the line as a ring of gold.
+        ring(at, Y, 15, 0.8, 0.9, '#f1c56b');
+        ring(at, Y, 9, 0.6, 0.9, '#f1c56b');
       } else if (e.type === 'blast') {
         const el = BLAST[e.kind],
           c = elColor[el];
+        wave(at, e.r * 1.05, COLORS[el], el === 'frost' ? 0.6 : 0.42);
+        if (el === 'fire')
+          feathers(at, e.kind === 'phoenix' ? 12 : 24, e.r * 2, e.r * (e.kind === 'phoenix' ? 0.07 : 0.16)); // a phoenix rises right in front of the lens
+        if (el === 'fire' && e.kind !== 'phoenix') {
+          // burning gas that rolls outward, and the black smoke it turns into
+          smoke(at, 16, e.r * 2.6, e.r * 0.34, 0.5, fireball, 0.95);
+          smoke(at, 12, e.r * 1.7, e.r * 0.28, 0.34, spark, 0.95);
+          later.push({ t: 0.16, run: () => smoke(at, 16, e.r * 1.5, e.r * 0.3, 2, soot, 0.6) });
+        }
+        if (el === 'frost') bloom(at, 20, e.r * 0.3, 1);
+        if (el === 'storm')
+          for (let i = 0; i < 4; i++) bolt(at, at.clone().addScaledVector(spin(), e.r), e.team, eye, elBlade.storm, 0);
         ball(at, elHalo[el], e.r * 1.5, 0.3);
-        shards(at, elBlade[el], 20, e.r, 0.7, 0.36);
+        if (!['phoenix', 'gale', 'moonfall'].includes(e.kind)) shards(at, elBlade[el], 20, e.r, 0.7, 0.36);
         sparks(at, 46, e.r * 2.6, 0.34, c, 0.8);
         for (let i = 0; i < 2; i++) ring(at, spin(), e.r, 0.5, 0.85, COLORS[el]);
         smoke(at, el === 'fire' ? 26 : 14, e.r * 1.6, 2, 1.2, el === 'fire' ? dusk : el === 'frost' ? frost : air, 0.5);
@@ -773,9 +1334,20 @@ export function createEffects(scene) {
         ball(from, elHalo.storm, 5, 0.25);
         smoke(from, 10, 5, 1.2, 0.7);
       } else if (e.type === 'bolt') {
-        const m = model.muzzle().clone();
-        ball(m, flameHalo, 1.5, 0.11);
-        shards(m, flameMat, 5, 1.1, 0.13, 0.1, V(e.ax, e.ay, e.az));
+        // Each weapon speaks differently.
+        const m = model.muzzle().clone(),
+          a = V(e.ax, e.ay, e.az);
+        if (e.weapon === 'longrifle') {
+          ball(m, flameHalo, e.full ? 2.1 : 1.3, 0.1);
+          shards(m, flameMat, e.full ? 9 : 4, 1.5, 0.14, 0.1, a.clone().multiplyScalar(2));
+          if (e.full) smoke(m, 3, 3, 0.45, 0.6);
+        } else if (e.weapon === 'staff') {
+          ball(m, haloMat[model.team], 1.7, 0.16);
+          ring(m, a, 1.1, 0.25, 0.7, TEAM[model.team].core);
+        } else {
+          ball(m, flameHalo, 1.5, 0.11);
+          shards(m, flameMat, 5, 1.1, 0.13, 0.1, a);
+        }
       } else if (e.type === 'dash') {
         const dir = V(e.dx, e.dy, e.dz);
         ring(at, dir, 5.5, 0.55);
@@ -791,14 +1363,16 @@ export function createEffects(scene) {
         shards(
           at,
           e.kind === 'lance' ? iceMat : bladeMat[t],
-          e.kind === 'bolt' ? 7 : 13,
-          e.kind === 'bolt' ? 2.6 : 4.6,
-          e.kind === 'bolt' ? 0.3 : 0.5,
+          LIGHT.has(e.kind) ? 7 : 13,
+          LIGHT.has(e.kind) ? 2.6 : 4.6,
+          LIGHT.has(e.kind) ? 0.3 : 0.5,
           0.24,
         );
-        ball(at, haloMat[t], e.kind === 'bolt' ? 2 : 4.5, 0.16);
-        sparks(at, e.kind === 'bolt' ? 8 : 26, 16, 0.2, teamColor[t]);
-        if (e.kind !== 'bolt') smoke(at, 8, 5, 1.2, 0.9);
+        if (e.kind === 'lance') bloom(at, 11, 2.3, 0.8);
+        if (e.kind === 'seeker') feathers(at, 4, 9, 0.8, 0.7);
+        ball(at, haloMat[t], LIGHT.has(e.kind) ? 2 : 4.5, 0.16);
+        sparks(at, LIGHT.has(e.kind) ? 8 : 26, 16, 0.2, teamColor[t]);
+        if (!LIGHT.has(e.kind)) smoke(at, 8, 5, 1.2, 0.9);
         if (e.on === 'water') {
           for (let i = 0; i < 16; i++)
             P.emit(
@@ -826,7 +1400,7 @@ export function createEffects(scene) {
         // Contact is on the shell, facing the blow; sparks skate off along it.
         const n = V(e.dx, e.dy, e.dz),
           p = model.root.position.clone().addScaledVector(n, 1.75),
-          big = !['bolt', 'hail', 'beam'].includes(e.kind);
+          big = !(LIGHT.has(e.kind) || e.kind === 'beam');
         shards(p, bladeMat[model.team], big ? 12 : 5, big ? 4.2 : 2.2, big ? 0.42 : 0.26, 0.24, n);
         ball(p, haloMat[model.team], big ? 4 : 2, 0.16);
         ring(p, n, big ? 4.2 : 2, 0.3, 0.9, TEAM[model.team].core);
@@ -870,24 +1444,33 @@ export function createEffects(scene) {
         }
       } else if (e.type === 'cast' && e.spell === 'burst') {
         for (let i = 0; i < 3; i++) ring(at, spin(), 12, 0.55, 0.8);
+        wave(at, 12, '#e6efe0', 0.5, 0.6);
         smoke(at, 70, 34, 2.6, 1.5, air, 0.6);
-        shards(at, bladeMat[model.team], 18, 10, 0.5, 0.35);
+        shards(at, elBlade.frost, 10, 8, 0.32, 0.3);
       } else if (e.type === 'cast' && e.spell === 'lightning')
         bolt(model.muzzle().clone(), at.clone().add(V(e.ax, e.ay, e.az).multiplyScalar(e.len ?? 95)), model.team, eye);
-      else if (e.type === 'cast' && ['nova', 'phoenix', 'blink'].includes(e.spell)) ring(at, spin(), 6, 0.35, 0.7);
-      else if (e.type === 'cast') {
+      else if (e.type === 'cast' && ['nova', 'phoenix', 'blink'].includes(e.spell)) {
+        ring(at, spin(), 6, 0.35, 0.7);
+        seal(at, Y, SPELLS[e.spell].runes, 3);
+        if (e.spell === 'phoenix') pinions(at, V(e.ax, 0, e.az).normalize(), 3.4, 1, model.root);
+      } else if (e.type === 'cast') {
         const m = model.muzzle().clone(),
           a = V(e.ax, e.ay, e.az);
-        ball(m, haloMat[model.team], e.spell === 'beam' ? 9 : 4, 0.25);
-        shards(m, bladeMat[model.team], 12, e.spell === 'beam' ? 7 : 3, 0.35, 0.28);
+        const el = SPELLS[e.spell].runes[0];
+        ball(m, elHalo[el], e.spell === 'beam' ? 9 : 4, 0.25);
+        sparks(m, 16, 11, 0.16, elColor[el], 0.45);
+        shards(m, elBlade[el], 9, e.spell === 'beam' ? 7 : 3, 0.35, 0.28);
         ring(m, a, e.spell === 'beam' ? 7 : 3, 0.45, 0.8, TEAM[model.team].core);
+        seal(m, a, SPELLS[e.spell].runes, e.spell === 'beam' ? 2.2 : 1.5);
       } else if (e.type === 'freeze') {
+        bloom(at, 10, 1.9, 0.9);
         smoke(at, 14, 5, 0.9, 0.9, frost, 0.7);
         sparks(at, 24, 9, 0.22, frost, 0.8);
       } else if (e.type === 'death') {
         shards(at, bladeMat[1 - model.team], 26, 12, 0.6, 0.45);
         ball(at, haloMat[1 - model.team], 13, 0.4);
         for (let i = 0; i < 3; i++) ring(at, spin(), 11, 0.8, 0.7);
+        wave(at, 12, TEAM[1 - model.team].glow, 0.6);
         smoke(at, 60, 17, 2.6, 2.2, dusk, 0.6);
         sparks(at, 70, 30, 0.3, teamColor[1 - model.team], 1);
       }
@@ -895,6 +1478,8 @@ export function createEffects(scene) {
 
     sync(w, models, alpha, now, dt, eye, still) {
       time.value = now;
+      flat = w.bare;
+      viewer.copy(eye);
       const live = new Set();
       for (const s of w.shots) {
         live.add(s.id);
@@ -954,6 +1539,53 @@ export function createEffects(scene) {
             }
           continue;
         }
+        if (s.type === 'seeker') {
+          // moths fly the way they are going, or round and round their keeper
+          if (s.orbit) d.set(-Math.sin(s.orbit.a), 0.15, Math.cos(s.orbit.a)).normalize();
+          else d.set(s.vx, s.vy, s.vz).normalize();
+          g.quaternion.setFromRotationMatrix(facing.lookAt(d, origin, Y));
+          g.userData.flap(now * 26 + s.id * 2);
+          g.scale.setScalar(s.orbit ? 0.5 : 0.95);
+          if (dt && Math.random() < (s.orbit ? 0.25 : 0.9))
+            P.emit(
+              g.position.x,
+              g.position.y,
+              g.position.z,
+              rand(-0.4, 0.4),
+              rand(-0.2, 0.6),
+              rand(-0.4, 0.4),
+              0.6,
+              0.3,
+              teamColor[s.team],
+              0.9,
+              1,
+            );
+          continue;
+        }
+        if (s.type === 'orb') {
+          g.children[1].quaternion.setFromUnitVectors(Z, d.set(s.vx, s.vy, s.vz).normalize());
+          g.children[1].rotateZ(now * 7);
+          if (dt)
+            P.emit(
+              g.position.x,
+              g.position.y,
+              g.position.z,
+              rand(-0.6, 0.6),
+              rand(-0.6, 0.6),
+              rand(-0.6, 0.6),
+              0.5,
+              0.4,
+              teamColor[s.team],
+              0.8,
+              1,
+            );
+          continue;
+        }
+        if (s.held) {
+          // stopped dead in a snow globe, trembling
+          g.position.x += Math.sin(now * 70 + s.id) * 0.04;
+          g.position.y += Math.cos(now * 63 + s.id) * 0.04;
+        }
         d.set(s.vx, s.vy, s.vz).normalize();
         g.quaternion.setFromUnitVectors(Z, d);
         // The blade's head sits on the shot; its tail never reaches back past the muzzle.
@@ -961,26 +1593,47 @@ export function createEffects(scene) {
           len = Math.min(u.len, g.position.distanceTo(u.from) + 0.5);
         g.scale.set(u.w, u.w, Math.max(0.1, len));
         g.position.addScaledVector(d, -len);
-        if (s.type === 'seeker' && dt)
-          P.emit(
-            g.position.x,
-            g.position.y,
-            g.position.z,
-            rand(-0.3, 0.3),
-            rand(-0.3, 0.3),
-            rand(-0.3, 0.3),
-            0.9,
-            0.5,
-            air,
-            0.55,
-            1,
-            1.5,
-          );
+        if (s.type === 'lance') for (const c of g.children) if (c.userData.twig) c.scale.z = 0.9 * (u.w / len) * 5;
       }
       for (const [id, g] of shots)
         if (!live.has(id)) {
           drop(g);
           shots.delete(id);
+        }
+
+      if (dt)
+        for (const c of w.haze)
+          for (let i = 0; i < 2; i++) {
+            const o = spin().multiplyScalar(c.r * rand(0.2, 0.95));
+            P.emit(
+              c.x + o.x,
+              c.y + o.y * 0.7,
+              c.z + o.z,
+              -o.z * 0.12,
+              0.2,
+              o.x * 0.12,
+              1.5,
+              4.6,
+              i ? air : manaBlue,
+              i ? 0.34 : 0.14,
+              0.6,
+              0.7,
+            );
+          }
+      for (const o of w.ghosts) {
+        let g = ghosts.get(o);
+        if (!g) ghosts.set(o, (g = likeness(models.get(o.of), o.team)));
+        const k = o.life / GHOST;
+        g.visible = true;
+        g.position.y += dt * 0.15;
+        g.userData.mat.opacity = Math.min(1, k * 3) * (0.5 + 0.2 * Math.sin(now * 31) * Math.sin(now * 17));
+      }
+      for (const [o, g] of ghosts)
+        if (!w.ghosts.includes(o)) {
+          smoke(g.position, 12, 5, 1, 0.7, elColor.storm, 0.6);
+          g.userData.mat.dispose();
+          drop(g);
+          ghosts.delete(o);
         }
 
       for (const m of w.mages) {
@@ -1025,15 +1678,11 @@ export function createEffects(scene) {
         if (m.casting) {
           if (!c) {
             c = new THREE.Group();
-            const s = new THREE.Sprite(haloMat[m.team]);
-            c.add(s);
-            c.userData.ball = s;
-            for (let i = 0; i < 11; i++) {
-              const p = new THREE.Mesh(strip, bladeMat[m.team]);
-              p.frustumCulled = false;
-              p.renderOrder = 6;
-              c.add(p);
-            }
+            const s = new THREE.Sprite(haloMat[m.team]),
+              sign = createSeal();
+            sign.renderOrder = 6;
+            c.add(s, sign);
+            c.userData = { ball: s, sign };
             scene.add(c);
             charges.set(m.id, c);
           }
@@ -1049,15 +1698,11 @@ export function createEffects(scene) {
           c.position.copy(muzzle);
           c.quaternion.setFromUnitVectors(Z, d.set(m.ax, m.ay, m.az));
           c.userData.ball.scale.setScalar((0.3 + k * 2.1 + Math.random() * 0.25) * big);
-          c.children.forEach((p, i) => {
-            if (!i) return;
-            const a = (i / 11) * 6.283 + now * 5,
-              r = (0.35 + k * 1.1) * big;
-            p.position.set(Math.cos(a) * r, Math.sin(a) * r, 0);
-            p.rotation.set(0, Math.PI / 2, 0);
-            p.quaternion.setFromUnitVectors(Z, V(Math.cos(a + 1), Math.sin(a + 1), 0.35).normalize());
-            p.scale.set(0.16 * big, 0.16 * big, (0.5 + k * 1.3) * big * (0.7 + (i % 3) * 0.3));
-          });
+          const { sign } = c.userData;
+          writeSeal(sign, SPELLS[m.casting.spell].runes, Math.min(1, k * 1.25));
+          sign.position.set(0, 0, 0.5);
+          sign.rotation.z = now * 0.8;
+          sign.scale.setScalar((0.85 + k * 0.6) * (0.6 + big * 0.8));
           if (dt && Math.random() < 0.8) {
             const o = spin().multiplyScalar(3 * big + 0.8);
             P.emit(
@@ -1075,6 +1720,7 @@ export function createEffects(scene) {
             );
           }
         } else if (c) {
+          c.userData.sign.material.dispose();
           drop(c);
           charges.delete(m.id);
         }
@@ -1089,6 +1735,23 @@ export function createEffects(scene) {
               : Math.min(1, Math.hypot(m.vx, m.vy, m.vz) / MAX_SPEED) * 0.95;
         if (dt) model.jets().forEach((j, i) => t[i].update(j, k, dt, eye));
         if (dt && m.alive) {
+          // A phoenix waiting over someone: embers that circle and climb.
+          if (m.riseT > 0 && Math.random() < 0.7) {
+            const a = now * 5 + (Math.random() < 0.5 ? Math.PI : 0);
+            P.emit(
+              m.x + Math.cos(a) * 1.3,
+              m.y - 0.8,
+              m.z + Math.sin(a) * 1.3,
+              m.vx * 0.9,
+              m.vy * 0.9 + 2.4,
+              m.vz * 0.9,
+              0.7,
+              0.16,
+              elColor.fire,
+              1,
+              0.5,
+            );
+          }
           if (m.surge)
             for (let i = 0; i < 2; i++) {
               const o = spin().multiplyScalar(0.9);
@@ -1158,6 +1821,13 @@ export function createEffects(scene) {
 
     update(dt) {
       P.update(dt);
+      flare.flareAt.value.w *= Math.exp(-dt * 7);
+      for (const s of scorches)
+        if (s.left > 0) {
+          s.left -= dt;
+          s.m.material.opacity = Math.min(0.78, s.left / 8);
+          s.m.visible = s.left > 0;
+        }
       for (let i = later.length - 1; i >= 0; i--) if ((later[i].t -= dt) <= 0) later.splice(i, 1)[0].run();
       for (let i = fading.length - 1; i >= 0; i--) {
         const f = fading[i];
@@ -1199,7 +1869,13 @@ export function createEffects(scene) {
         trailPool.push(t);
       }
       trails.clear();
+      for (const g of ghosts.values()) drop(g);
+      ghosts.clear();
       later.length = 0;
+      for (const s of scorches) {
+        s.left = 0;
+        s.m.visible = false;
+      }
       for (const f of fading) f.mesh.removeFromParent();
       fading.length = 0;
     },

@@ -1,6 +1,6 @@
 // Painted sky: towers of cumulus, an overcast dome, and the storm that rings them.
 import * as THREE from 'three';
-import { CELL, SKY, cloudAt } from '../rules/sim.js';
+import { CELL, RADIUS, SKY, cloudAt } from '../rules/sim.js';
 
 const NOISE = `float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5);}
 float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
@@ -100,7 +100,16 @@ export function createSky(scene, renderer) {
       fragmentShader: `varying vec3 d; uniform float time,clear; uniform vec3 low,mid,high,gap,rim; ${NOISE}
       void main(){ vec3 v=normalize(d); vec2 q=v.xz/(abs(v.y)*.9+.28)*1.7+time*.004; float f=fbm(q+fbm(q*1.4)*.8);
       vec3 c=mix(low,mid,smoothstep(.3,.62,f)); c=mix(c,high,smoothstep(.6,.8,f));
-      c=mix(c,gap,smoothstep(.36+.24*clear,.2+.27*clear,f)*(.6+.4*clear)); c=mix(c,rim*1.08,smoothstep(.42,.08,v.y)*.5*clear); c=mix(c,rim,smoothstep(.2,-.02,v.y)); gl_FragColor=vec4(pow(c,vec3(2.2)),1.); }`,
+      c=mix(c,gap,(1.-smoothstep(.2+.27*clear,.36+.24*clear,f))*(.6+.4*clear));
+      c=mix(c,rim*1.08,(1.-smoothstep(.08,.42,v.y))*.5*clear);
+      c=mix(c,rim,1.-smoothstep(-.02,.2,v.y));
+      // Solar disc and atmospheric halo, aligned with the scene light.
+      float angle=acos(clamp(dot(v,normalize(vec3(-.5,1.,.25))),-1.,1.));
+      float halo=exp(-angle*5.)*.65;
+      float ring=(1.-smoothstep(.004,.012,abs(angle-.19)))*.12;
+      float disc=1.-smoothstep(.042,.047,angle);
+      vec3 light=vec3(1.,.78,.43)*(halo+ring)+vec3(1.,.91,.68)*disc*1.7;
+      gl_FragColor=vec4(pow(c,vec3(2.2))+light,1.); }`,
     }),
   );
   // Both the overcast and the fields are painted once, then reused as pictures.
@@ -146,7 +155,7 @@ export function createSky(scene, renderer) {
   bank.generateMipmaps = true;
   bank.needsUpdate = true;
   const wall = new THREE.Mesh(
-    new THREE.CylinderGeometry(SKY.radius + 42, SKY.radius + 42, 330, 72, 1, true),
+    new THREE.CylinderGeometry(1, 1, 330, 72, 1, true),
     new THREE.ShaderMaterial({
       side: THREE.BackSide,
       transparent: true,
@@ -161,7 +170,7 @@ export function createSky(scene, renderer) {
         clear: uniforms.clear,
       },
       vertexShader:
-        'varying vec2 u; varying vec3 w; varying float far; void main(){ u=uv; w=position; vec4 m=modelViewMatrix*vec4(position,1.); far=-m.z; gl_Position=projectionMatrix*m; }',
+        'varying vec2 u; varying vec3 w; varying float far; void main(){ u=uv; w=(modelMatrix*vec4(position,1.)).xyz; vec4 m=modelViewMatrix*vec4(position,1.); far=-m.z; gl_Position=projectionMatrix*m; }',
       fragmentShader: `uniform sampler2D map; uniform float time,clear; uniform vec4 bolt; uniform vec3 tint,rim; varying vec2 u; varying vec3 w; varying float far;
       void main(){ float a=texture2D(map,vec2(u.x*8.+time*.006,u.y*2.4)).r, b=texture2D(map,vec2(u.x*19.+time*.014,u.y*5.6+a*.6)).r; float f=a*.62+b*.38;
       vec3 c=mix(vec3(.115,.145,.15),vec3(.235,.275,.265),smoothstep(.4,.5,f)); c=mix(c,vec3(.36,.40,.365),smoothstep(.56,.64,f)*u.y);
@@ -178,7 +187,7 @@ export function createSky(scene, renderer) {
 
   // With no ground below, a sea of cloud lies where the land would be.
   const sea = new THREE.Mesh(
-    new THREE.CircleGeometry(SKY.radius + 60, 72).rotateX(-Math.PI / 2),
+    new THREE.CircleGeometry(1, 72).rotateX(-Math.PI / 2),
     new THREE.ShaderMaterial({
       fog: false,
       uniforms: { map: { value: bank }, ...uniforms },
@@ -192,7 +201,17 @@ export function createSky(scene, renderer) {
   sea.position.y = SKY.low - 16;
   sea.visible = false;
   scene.add(sea);
+  // The storm stands wherever the level puts it.
+  let radius = 0;
+  const ringAt = (r) => {
+    radius = r;
+    wall.scale.set(r + 42, 1, r + 42);
+    sea.scale.set(r + 60, 1, r + 60);
+  };
+  ringAt(RADIUS);
 
+  let owed = 0, // time passed since the clouds last moved
+    rested = true;
   // Clouds are camera-facing puffs, sorted back to front.
   const MAX = 620,
     base = new THREE.PlaneGeometry(1, 1),
@@ -319,22 +338,29 @@ export function createSky(scene, renderer) {
     // Cover comes from the rules. The storm's own towers stand along the rim and mark it.
     build(w) {
       world = w;
+      ringAt(w.radius);
       sea.visible = !!w.bare;
       towers.clear();
       active.clear();
       keys.length = 0;
       ring = [];
       const r = rng(7 + (w.sky % 1e6));
-      for (let i = 0; i < 34; i++) {
-        const a = (i / 34) * Math.PI * 2 + r() * 0.12,
-          d = SKY.radius + 14 + r() * 16;
+      const n = Math.round((34 * radius) / RADIUS);
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2 + r() * 0.12,
+          d = radius + 14 + r() * 16;
         for (const c of tower(r, Math.cos(a) * d, -70 + (i % 3) * 58 + r() * 30, Math.sin(a) * d, 26 + r() * 16, 6)) {
           c.dark = 0.2 + r() * 0.1;
           ring.push(c);
         }
       }
     },
-    update(time, camera, dt = 0) {
+    update(time, camera, step = 0) {
+      // Clouds are slow: every other frame is plenty.
+      owed += step;
+      if (step && (rested = !rested)) return;
+      const dt = owed;
+      owed = 0;
       const { x, y, z } = camera.position,
         ci = Math.round(x / CELL),
         cj = Math.round(z / CELL),
@@ -391,7 +417,7 @@ export function createSky(scene, renderer) {
           a = Math.atan2(z, x) + (Math.random() - 0.5) * 3.2;
         boltT = again ? 0.13 : 1.6 + Math.random() * 4.5;
         if (bolt.w < 0.2)
-          bolt.set(Math.cos(a) * (SKY.radius + 42), -40 + Math.random() * 110, Math.sin(a) * (SKY.radius + 42), 1);
+          bolt.set(Math.cos(a) * (radius + 42), -40 + Math.random() * 110, Math.sin(a) * (radius + 42), 1);
         else bolt.w = 1;
         for (const c of ring) {
           const d = Math.hypot(c.x - bolt.x, c.y - bolt.y, c.z - bolt.z);
@@ -421,11 +447,8 @@ export function createSky(scene, renderer) {
           if (grow > 0) for (const c of t.puffs) add(c, 0, 0, grow);
         }
       if (towers.size > 600) towers.clear();
-      if (keys.length > MAX) {
-        keys.sort((p, q) => p.d - q.d);
-        keys.length = MAX;
-      }
-      keys.sort((p, q) => q.d - p.d);
+      keys.sort((p, q) => q.d - p.d); // the farthest are drawn first, and left out first
+      if (keys.length > MAX) keys.splice(0, keys.length - MAX);
       keys.forEach((c, i) => {
         at.setXYZW(i, c.wx, c.wy, c.wz, c.s * 1.5 * c.g);
         const q = c.dark ?? 0;

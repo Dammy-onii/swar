@@ -21,9 +21,11 @@ const USUAL = {
   look: 1,
   invert: false,
   quality: 'auto',
+  character: 'player',
   shake: 1,
   tips: true,
   spells: true,
+  cues: true,
 };
 export const settings = { ...USUAL, ...read('swar.settings', {}) };
 const watchers = [];
@@ -51,8 +53,8 @@ export const flag = { get: (k) => !!read(`swar.${k}`, false), set: (k) => write(
 export const duelBest = { get: () => Number(read('swar.sky.best', 0)) || 0, set: (v) => write('swar.sky.best', v) };
 export function forgetAll() {
   try {
-    for (const k of ['swar.endless', 'swar.trained', 'swar.lesson', 'swar.sky.best', 'swar.deeds'])
-      localStorage.removeItem(k);
+    for (const k of Object.keys(localStorage))
+      if (/^swar\.(endless|trained|lesson|sky\.best|deeds|knows\..+)$/.test(k)) localStorage.removeItem(k);
   } catch {
     /* nothing was kept */
   }

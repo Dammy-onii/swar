@@ -135,16 +135,47 @@ const blend = (a, b, k) => {
     .join('')}`;
 };
 
+// An army has been through: the green is trodden to mud, the leaves are dusty, half the sky is smoke and ash comes down.
+function ravage(p, l, season) {
+  const white = season === 'winter' && !l.hot && !l.dry,
+    k = l.hot ? 0 : white ? 0.14 : 0.56,
+    mud = l.dry ? '#8a5e3c' : '#5f5138';
+  const over = (o, to, by) => Object.fromEntries(Object.entries(o).map(([id, c]) => [id, blend(c, to, by)]));
+  p.ground = {
+    ...over({ ...p.ground, moss: '#000000' }, mud, k * 0.8),
+    moss: p.ground.moss.map((c) => blend(c, mud, k)),
+  };
+  p.turf = p.turf.map((c, i) => blend(c, i ? '#a8925c' : '#54482e', k));
+  p.leaf = Object.fromEntries(
+    Object.entries(p.leaf).map(([id, list]) => [
+      id,
+      list.map((c, i) => blend(c, ['#3a3526', '#6f6440', '#a8925c'][i], k * 0.8)),
+    ]),
+  );
+  if (!white) p.leaf.birch = p.leaf.birch.map((c, j) => blend(c, ['#57482c', '#8d7740', '#bda866'][j], 0.8)); // no blossom here
+  p.plants = p.plants.map((n, i) => (i === 2 ? n * 0.25 : n)); // few flowers live through it
+  if (!l.hot) p.bare = Math.max(p.bare, 0.3);
+  p.burnt = l.hot ? 0.3 : white ? 0.5 : 0.75; // how dark the shell holes are
+  if (!l.hot) {
+    const dusk = { low: '#463f40', mid: '#8d7464', high: '#f0c48e', gap: '#62707a', rim: '#9a8370' };
+    p.sky = Object.fromEntries(Object.entries(p.sky).map(([id, c]) => [id, blend(c, dusk[id], white ? 0.45 : 0.68)]));
+    p.sun = blend(p.sun, '#ffc98a', white ? 0.3 : 0.65);
+    p.clear = Math.min(p.clear, 0.35);
+    if (season !== 'winter' && !l.dry)
+      p.air = { kind: 'ember', colors: ['#ff8a34', '#9a9087'], n: 190, fall: 0.35, size: 0.06 };
+  }
+}
+
 export function palette(place, season) {
   const y = YEAR[season],
     l = LANDS[place] ?? {},
     p = { place, season, ...STONE, ...y, ...l, ground: { ...y.ground, ...l.ground }, leaf: { ...y.leaf } };
   if (place === 'sky') {
-    // above everything the light is clearer and there is nothing to fall from
-    p.sky = { low: '#4f7486', mid: '#a4bfc4', high: '#fbf0d8', gap: '#5fa3bd', rim: '#a9bfc0' };
-    p.sun = '#fff0d0';
-    p.clear = 1;
-    p.air = null;
+    // burning country somewhere below, and its smoke all the way up here
+    p.sky = { low: '#3a3c46', mid: '#84706a', high: '#f0c594', gap: '#56697a', rim: '#a08577' };
+    p.sun = '#ffd6a0';
+    p.clear = 0.55;
+    p.air = { kind: 'ember', colors: ['#ff9a3c', '#8d837c'], n: 110, fall: 0.5, size: 0.055 };
   }
   p.water = l.hot ? WATERS.lava : season === 'winter' ? WATERS.ice : WATERS.live;
   if (l.hot) {
@@ -176,5 +207,6 @@ export function palette(place, season) {
     p.sky = Object.fromEntries(
       Object.entries(p.sky).map(([k, c]) => [k, blend(c, k === 'gap' ? '#7fb0b0' : l.tint, k === 'gap' ? 0.35 : 0.3)]),
     );
+  if (place !== 'sky') ravage(p, l, season);
   return p;
 }

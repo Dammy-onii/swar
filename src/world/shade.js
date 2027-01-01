@@ -1,9 +1,9 @@
 // The storm's own: hooded figures that float rather than fly. Far lighter to draw than a mage, so a crowd of them is affordable.
 // Same handles as mage.js, so nothing else needs to know which it is holding.
 import * as THREE from 'three';
-import { cel, glow, inked, part, put, rimmed, TEAM } from './look.js';
+import { cel, dye, glow, inked, outliner, part, present, put, rimmed, TEAM } from './look.js';
 import { MAX_SPEED, ROLL_TIME, strikeTime } from '../rules/sim.js';
-import { sigils } from './mage.js';
+import { createShell } from './shell.js';
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z),
   UP = V(0, 1, 0);
@@ -32,6 +32,7 @@ export const SHADES = {
     seer: true,
   },
 };
+for (const s of Object.values(SHADES)) dye('metal', s.metal, ...(s.heavy ? [s.mask, s.trim] : []));
 const lathe = (pts, seg = 24) =>
   new THREE.LatheGeometry(
     pts.map((p) => new THREE.Vector2(...p)),
@@ -343,9 +344,6 @@ function dressed(id) {
   wardrobe.set(id, set);
   return set;
 }
-const iceGeo = new THREE.IcosahedronGeometry(1.05, 1),
-  shellGeo = new THREE.SphereGeometry(1.75, 32, 20);
-
 export function createShade(scene, id, team) {
   const W = dressed(id),
     { L } = W,
@@ -403,26 +401,13 @@ export function createShade(scene, id, team) {
       shards.push(g);
     }
   }
-  const shell = new THREE.Mesh(shellGeo, sigils(magic.glow));
-  shell.renderOrder = 5;
-  root.add(shell);
-  const hits = shell.material.uniforms.hits.value;
-  const ice = new THREE.Mesh(
-    iceGeo,
-    new THREE.MeshToonMaterial({ color: '#bfeeff', transparent: true, opacity: 0.55, depthWrite: false }),
-  );
-  ice.scale.set(0.8, 1.25, 0.8);
-  root.add(ice);
+  const shell = createShell(root, magic.glow);
 
   let yaw = null,
     phase = Math.random() * 9,
     recoil = 0,
     hurt = 0,
     blink = 0,
-    shellK = 0,
-    dent = 0,
-    wear = 0,
-    next = 0,
     fall = 0,
     ready = 0,
     sink = 0;
@@ -437,6 +422,7 @@ export function createShade(scene, id, team) {
     drag = { x: 0, z: 0 },
     late = { x: 0, z: 0 },
     ease = (x) => x * x * (3 - 2 * x);
+  const outline = outliner(root);
   return {
     root,
     team,
@@ -450,16 +436,11 @@ export function createShade(scene, id, team) {
       if (from) flinch.copy(from);
     },
     ward(from, power) {
-      hits[next++ % 4].set(from.x, from.y, from.z, 0);
-      dent = Math.max(dent, power);
-      wear = Math.min(1, wear + power * 0.3);
+      shell.struck(from, power);
       flinch.copy(from);
       hurt = Math.max(hurt, power * 0.35);
     },
-    raise() {
-      wear = 0;
-      dent = -1;
-    },
+    raise: () => shell.raise(),
     land() {
       sink = 1;
     },
@@ -469,6 +450,7 @@ export function createShade(scene, id, team) {
     },
     update(m, x, y, z, time, dt, eye, still = false) {
       root.position.set(x, y, z);
+      outline(eye ? eye.distanceTo(root.position) : 0);
       const aimYaw = Math.atan2(m.ax, m.az);
       if (yaw === null) yaw = aimYaw;
       yaw += Math.atan2(Math.sin(aimYaw - yaw), Math.cos(aimYaw - yaw)) * (1 - Math.exp(-9 * dt));
@@ -589,33 +571,21 @@ export function createShade(scene, id, team) {
       gem.visible = m.alive;
       blink = Math.max(0, blink - dt * 7);
       for (const f of flash) f.emissive.setScalar(blink * 0.85);
-      shellK = Math.max(
-        m.wardT > 0 ? (m.wardT < 0.7 && !still ? 0.55 + 0.4 * Math.sin(time * 26) : 1) : 0,
-        shellK - dt * 3.4,
-      );
-      shell.visible = shellK > 0.02 && m.alive;
-      const u = shell.material.uniforms;
-      u.k.value = shellK;
-      u.time.value = time;
-      for (const h of hits) h.w = Math.min(9, h.w + dt * 2.1);
-      dent += -dent * (1 - Math.exp(-9 * dt));
-      u.worn.value = Math.max(wear, m.wardT > 0 ? Math.max(0, 0.8 - m.wardT) : 0);
-      shell.scale.setScalar(1 - dent * 0.16);
-      ice.visible = m.alive && m.rootT > 0;
+      shell.update(m, time, dt, still);
     },
     reset() {
       yaw = null;
-      recoil = hurt = blink = shellK = dent = wear = fall = sink = 0;
+      recoil = hurt = blink = fall = sink = 0;
       lean.set(0, 1, 0);
       drag.x = drag.z = late.x = late.z = 0;
-      for (const h of hits) h.w = 9;
+      shell.reset();
     },
     show(on) {
-      root.visible = on;
+      present(root, scene, on);
     },
     dispose() {
       root.removeFromParent();
-      shell.material.dispose();
+      shell.dispose();
       skin.dispose();
     },
   };

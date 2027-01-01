@@ -8,7 +8,7 @@ const root = join(import.meta.dirname, '../src');
 const files = readdirSync(root, { recursive: true }).filter((f) => f.endsWith('.js'));
 const code = new Map(files.map((f) => [f, readFileSync(join(root, f), 'utf8')]));
 const offers = (f) => {
-  const s = code.get(f);
+  const s = code.get(f).replace(/ \/\/ .*$/gm, ''); // a comment may stand between two names
   const lists = [...s.matchAll(/^export (?:let|const) ([^;=]+(?:=[^;]*)?);/gm)].map((m) => m[1]);
   return new Set([
     ...[...s.matchAll(/^export (?:async )?(?:function\*?|const|let) (\w+)/gm)].map((m) => m[1]),

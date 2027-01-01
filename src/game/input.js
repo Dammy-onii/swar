@@ -1,6 +1,8 @@
 // Keyboard and mouse: where the player looks, and what they ask their mage to do.
 import { leadAim } from '../rules/ai.js';
-import { BOLT_SPEED, LANCE_SPEED, LUNGE, inCloud, inSight, noInput, openLine, spellFor } from '../rules/sim.js';
+import { LUNGE, SPELL_SPEED, inCloud, inSight, noInput, openLine, spellFor } from '../rules/sim.js';
+import { GRUDGE, follow, next, pick } from '../rules/targeting.js';
+import { WEAPONS } from '../rules/weapons.js';
 import { play, toggleMute } from '../shell/audio.js';
 import { settings } from '../shell/settings.js';
 import { hud } from '../ui/hud.js';
@@ -11,9 +13,17 @@ import { camera, canvas } from './view.js';
 const tmp = V(); // scratch space
 
 // What the game does when these are pressed. Filled in by flow.js, so this file need not know about menus.
-export const onInput = { pause() {}, skip() {} };
+export const onInput = { pause() {}, skip() {}, help() {} };
 const held = new Set();
-const queue = { runes: [], cast: false, dash: false, ward: false, strike: false, surge: false, roll: null };
+const queue = {
+  runes: [],
+  cast: false,
+  dash: false,
+  ward: false,
+  strike: false,
+  surge: false,
+  roll: null,
+};
 const tapped = {}; // when each key last went down, for double taps
 let firing = false;
 let warding = false;
@@ -37,12 +47,20 @@ export const capture = () => {
     /* the mouse still works uncaptured */
   }
 };
-const RUNE_KEYS = { KeyQ: 'fire', KeyE: 'frost', KeyR: 'storm', Digit1: 'fire', Digit2: 'frost', Digit3: 'storm' };
+const RUNE_KEYS = { KeyQ: 'fire', KeyE: 'frost', KeyR: 'storm' };
 export const clearInput = () => {
   spin.x = spin.y = 0;
   held.clear();
   firing = warding = false;
-  Object.assign(queue, { runes: [], cast: false, dash: false, ward: false, strike: false, surge: false, roll: null });
+  Object.assign(queue, {
+    runes: [],
+    cast: false,
+    dash: false,
+    ward: false,
+    strike: false,
+    surge: false,
+    roll: null,
+  });
 };
 addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) {
@@ -54,6 +72,7 @@ addEventListener('keydown', (e) => {
     onInput.pause();
     return;
   }
+  if (game.state === 'travel' && !e.repeat && ['Enter', 'Space'].includes(e.code)) onInput.hurry();
   if (game.state !== 'fight') {
     hud.key(e);
     return;
@@ -73,12 +92,10 @@ addEventListener('keydown', (e) => {
       tapped[e.code] = -999;
     } else tapped[e.code] = e.timeStamp;
   }
-  if (e.code === 'KeyT') lockTo(aim.lockFoe ? null : inView());
-  if (e.code === 'Tab') {
-    const up = game.foes.filter((f) => f.alive);
-    lockTo(up[(up.indexOf(aim.lockFoe) + 1) % up.length] ?? null);
-  }
+  if (e.code === 'KeyT') lockTo(aim.lockFoe ? null : pick(seen()));
+  if (e.code === 'Tab') lockTo(next(seen(), aim.lockFoe));
   if (e.code === 'Enter') onInput.skip();
+  if (e.code === 'KeyH') onInput.help();
 });
 addEventListener('keyup', (e) => held.delete(e.code));
 
@@ -128,7 +145,8 @@ document.addEventListener('pointerleave', () => {
 export const faceForward = () => {
   aim.yaw = Math.PI;
   aim.pitch = 0.2;
-  aim.lockFoe = null;
+  aim.lockFoe = aim.attacker = null;
+  aim.attackedAt = -99;
   nudge.x = nudge.y = 0;
 };
 export const noEdge = () => {
@@ -144,28 +162,29 @@ const lockTo = (foe) => {
   else play('unlock');
 };
 
-// Whoever is nearest to the middle of the picture; failing that, whoever is nearest.
-function inView() {
+// Everything the choice of who to lock on to depends on.
+export const attacker = () =>
+  game.world.time - aim.attackedAt < GRUDGE ? (game.foes.find((f) => f.id === aim.attacker && f.alive) ?? null) : null;
+function seen() {
   lookVectors();
-  let best = null,
-    least = 9;
-  for (const f of game.foes)
-    if (f.alive) {
-      const a = fwd.angleTo(toFoe.set(f.x, f.y, f.z).sub(camera.position));
-      if (a < least) {
-        least = a;
-        best = f;
-      }
-    }
-  return best;
+  return {
+    foes: game.foes,
+    eye: lens.at,
+    dir: fwd,
+    attacker: attacker(),
+    clear: (f) => !inCloud(game.world, f) && inSight(game.world, game.me, f),
+  };
 }
 
+addEventListener('pointerdown', () => {
+  if (game.state === 'travel') onInput.hurry();
+});
 canvas.addEventListener('pointerdown', (e) => {
   if (game.state !== 'fight') return;
   if (!locked()) capture();
   if (e.button === 1) {
     e.preventDefault();
-    lockTo(aim.lockFoe ? null : inView());
+    lockTo(aim.lockFoe ? null : pick(seen()));
   }
   if (e.button === 0) {
     firing = true;
@@ -223,7 +242,9 @@ export function playerInput() {
   ray.set(0, 0, 0.5).unproject(camera).sub(camera.position).normalize();
   // The nearest foe to the reticle is the one being aimed at. Close enough, and the shot leads them.
   target = null;
-  let best = 9;
+  let best = 9,
+    plain = null,
+    open = 9;
   for (const o of game.foes) {
     if (!o.alive) continue;
     const a = ray.angleTo(toFoe.set(o.x, o.y, o.z).sub(camera.position));
@@ -231,6 +252,15 @@ export function playerInput() {
       best = a;
       target = o;
     }
+    if (a < open && a < 0.15 && !inCloud(game.world, o) && inSight(game.world, game.me, o)) {
+      open = a;
+      plain = o;
+    }
+  }
+  // Somebody in plain view is a better mark than somebody a hair closer who is behind a cloud.
+  if (plain) {
+    target = plain;
+    best = open;
   }
   if (aim.lockFoe?.alive) {
     target = aim.lockFoe;
@@ -243,17 +273,7 @@ export function playerInput() {
     !inCloud(game.world, target) &&
     inSight(game.world, game.me, target);
   if (aim.onTarget)
-    [input.ax, input.ay, input.az] = leadAim(
-      game.me,
-      target,
-      spell === 'lance'
-        ? LANCE_SPEED
-        : spell === 'beam' || spell === 'lightning'
-          ? 0
-          : spell === 'meteor'
-            ? 58
-            : BOLT_SPEED,
-    );
+    [input.ax, input.ay, input.az] = leadAim(game.me, target, SPELL_SPEED[spell] ?? WEAPONS[game.me.weapon].speed);
   else {
     // Meet the reticle at whatever it is touching: a trunk, a boulder, the ground, or open air as far off as the rival.
     const past = Math.max(0, tmp.copy(game.me).sub(camera.position).dot(ray)) + 0.6,
@@ -273,6 +293,7 @@ export function playerInput() {
     input.ay = tmp.y;
     input.az = tmp.z;
   }
+  input.mark = aim.onTarget ? target.id : 0;
   input.bolt = firing;
   const near = target ? Math.hypot(target.x - game.me.x, target.y - game.me.y, target.z - game.me.z) : 999;
   aim.inReach = near < LUNGE && best < 0.9;
@@ -291,7 +312,8 @@ export function playerInput() {
     }
   }
   // Holding fire swings the blade once you are close enough to touch.
-  input.strike = queue.strike || (firing && near < 6 && best < 0.6 && !queue.cast && !spellFor(game.me.runes));
+  input.strike =
+    queue.strike || (firing && near < 6 && best < 0.6 && !queue.cast && !spellFor(game.me.runes, game.me.book));
   Object.assign(input, {
     runes: queue.runes,
     cast: queue.cast,
@@ -299,7 +321,15 @@ export function playerInput() {
     ward: queue.ward,
     surge: queue.surge,
   });
-  Object.assign(queue, { runes: [], cast: false, dash: false, ward: false, strike: false, surge: false, roll: null });
+  Object.assign(queue, {
+    runes: [],
+    cast: false,
+    dash: false,
+    ward: false,
+    strike: false,
+    surge: false,
+    roll: null,
+  });
   return input;
 }
 
@@ -319,14 +349,14 @@ export function steer(dt) {
   spin.x += (ax * 2.7 - spin.x) * (1 - Math.exp(-12 * dt));
   spin.y += (ay * 1.7 - spin.y) * (1 - Math.exp(-12 * dt));
   if (Math.abs(spin.x) + Math.abs(spin.y) > 0.01) turnView(-spin.x * dt, spin.y * dt);
-  if (aim.lockFoe && !aim.lockFoe.alive) lockTo(game.foes.find((f) => f.alive) ?? null);
+  if (aim.lockFoe && !aim.lockFoe.alive) lockTo(follow(seen()));
   // A strike in free flight brings the view gently round to its target, unless the mouse is busy.
   const foe =
     aim.lockFoe ??
     (lookT <= 0 && game.me.strike ? game.foes.find((f) => f.id === game.me.strike.foe && f.alive) : null);
   if (foe) {
     // Up close, look along the line between the two of you: the camera itself may be beside or past them.
-    nowDir.set(foe.x, foe.y, foe.z).sub(tmp.copy(camera.position).lerp(game.me, lens.brawl));
+    nowDir.set(foe.x, foe.y, foe.z).sub(tmp.copy(lens.at).lerp(game.me, lens.brawl));
     if (nowDir.lengthSq() < 1) nowDir.copy(fwd);
     nowDir.normalize();
     const gap = Math.hypot(foe.x - game.me.x, foe.y - game.me.y, foe.z - game.me.z);

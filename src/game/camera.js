@@ -11,21 +11,31 @@ import { G, calm, camera, renderer, steadiness } from './view.js';
 
 const tmp = V(); // scratch space
 
-export const pan = (e) =>
-  tmp
-    .set(e.x ?? game.me.x, e.y ?? game.me.y, e.z ?? game.me.z)
-    .sub(camera.position)
-    .normalize()
-    .dot(right) * 0.7;
+// Where a sound comes from: how far to one side, and how far off.
+export const pan = (e) => {
+  tmp.set(e.x ?? game.me.x, e.y ?? game.me.y, e.z ?? game.me.z).sub(camera.position);
+  const far = tmp.length();
+  return { pan: (tmp.dot(right) / (far || 1)) * 0.7, far };
+};
 export const bump = (v) => {
-  lens.shake = Math.max(lens.shake, v);
+  if (v > lens.shake) lens.shake = v; // anything that is not a number is never greater, so it cannot get in
 };
 
-// The camera is knocked the way the blow was going.
-export const knock = V();
+// The camera is pushed the way the blow was going, and swings back: a soft spring, so it never jumps.
+const knock = V();
+const shove = V();
+const STIFF = 13;
 export const jar = (e, f) => {
-  if (!calm.matches && e.dx !== undefined) knock.set(-e.dx, -e.dy, -e.dz).multiplyScalar(f * settings.shake);
+  if (!calm.matches && e.dx !== undefined)
+    shove.addScaledVector(tmp.set(-e.dx, -e.dy, -e.dz), f * 9 * settings.shake).clampLength(0, 9);
 };
+// Two slow waves that never line up. Unlike a fresh random number every frame, this sways instead of buzzing.
+const sway = (t, k) => Math.sin(t * 31 + k * 2.1) * 0.6 + Math.sin(t * 47 + k * 4.7) * 0.4;
+let clock = 0;
+let punch = 0; // lens.kick, eased in
+let pull = 1; // how much of the way out to its place the camera is, when stone is in the way
+let lift = 0; // how far the ground is holding it up
+const aside = V(); // and how far a trunk is pushing it
 const up2 = V();
 const drift = V();
 const eye = V();
@@ -37,6 +47,43 @@ const wantLook = V();
 export function trail(x, y, z) {
   drift.add(look.set(x, y, z).clampLength(0, 11));
   lens.kick = 1;
+}
+
+// Never inside a floating ruin: the camera slides in along its own line until it is in front of the stone, and eases back out.
+function clearOfStone(real) {
+  const { me } = game,
+    far = eye.length() || 1;
+  let most = 1;
+  for (const k of game.world.rocks) {
+    const r = k.r + 0.7,
+      x = me.sx - k.x,
+      y = me.sy - k.y,
+      z = me.sz - k.z,
+      b = (x * eye.x + y * eye.y + z * eye.z) / far,
+      c = x * x + y * y + z * z - r * r,
+      d = b * b - c;
+    if (d <= 0 || b >= 0) continue; // the line misses it, or leads away from it
+    const at = -b - Math.sqrt(d);
+    if (at < far) most = Math.min(most, Math.max(0.22, at / far));
+  }
+  pull += (most - pull) * (1 - Math.exp(-(most < pull ? 22 : 3.5) * real));
+}
+// Nor inside a trunk, nor under the ground.
+function clearOfGround(real) {
+  const at = camera.position;
+  want.set(0, 0, 0);
+  for (const t of rooted(at.x, at.z, game.world.gone)) {
+    const x = at.x - t.x,
+      z = at.z - t.z,
+      l = Math.hypot(x, z) || 1,
+      over = t.r + 0.5 - l;
+    if (over > 0 && at.y < t.top) want.set((x / l) * over, 0, (z / l) * over);
+  }
+  aside.lerp(want, 1 - Math.exp(-14 * real));
+  at.add(aside);
+  const need = Math.max(0, Math.max(WATER, groundAt(at.x, at.z)) + 0.5 - at.y);
+  lift += (need - lift) * (1 - Math.exp(-(need > lift ? 20 : 5) * real));
+  at.y += Math.max(lift, need - 0.25);
 }
 
 export function aimCamera(real) {
@@ -75,13 +122,21 @@ export function aimCamera(real) {
     near = lens.meleeT > 0 || (game.me.strike && game.me.strike.foe) ? 1 : 0; // only for blades, so a fly-past doesn't pump the camera
   lens.meleeT -= real;
   lens.brawl += (near - lens.brawl) * (1 - Math.exp(-(near ? 11 : 2.5) * real)); // step back and aside in a blade fight, to see both
-  const dist = (4.7 + lens.brawl * 2.4 + portrait * 2 + lens.kick * 1.6 + lens.swing * 2.6) * lens.zoom;
+  punch += (lens.kick - punch) * (1 - Math.exp(-9 * real));
+  const dist = (4.7 + lens.brawl * 2.4 + portrait * 2 + punch * 1.1 + lens.swing * 2.6) * lens.zoom;
   // Speed pushes the mage around the frame, most of all up and down: they rise in the picture as they climb.
   look.set(game.me.vx * 0.032, game.me.vy * 0.055, game.me.vz * 0.032);
   if (game.me.dashT > 0) look.multiplyScalar(0.6);
   look.clampLength(0, 1.35); // but never out of the picture, which is narrow on a tall screen
   look.addScaledVector(right, -look.dot(right) * Math.min(0.8, portrait * 1.4));
   if (lens.cut) drift.copy(look);
+  if (lens.cut) {
+    knock.set(0, 0, 0);
+    shove.set(0, 0, 0);
+    aside.set(0, 0, 0);
+    punch = lift = lens.shake = 0;
+    pull = 1;
+  }
   lens.cut = false;
   drift.lerp(look, 1 - Math.exp(-7 * real));
   eye
@@ -95,40 +150,23 @@ export function aimCamera(real) {
     (1 - Math.exp(-16 * real));
   const side = (game.me.vx * right.x + game.me.vz * right.z) / MAX_SPEED;
   lens.roll += (Math.max(-1, Math.min(1, side)) * -0.15 - lens.roll) * (1 - Math.exp(-7 * real));
-  lens.shake = Math.max(0, lens.shake - real * 1.6);
-  // Fast air buffets you.
-  const air = Math.max(
-    0,
-    Math.hypot(game.me.vx - game.me.wx * 13, game.me.vy, game.me.vz - game.me.wz * 13) / MAX_SPEED - 1,
-  );
-  knock.multiplyScalar(Math.exp(-8 * real));
-  const s = steadiness() * (lens.shake * lens.shake * 0.55 + Math.min(1, air) * 0.035),
-    j = () => (Math.random() - 0.5) * s;
-  camera.position.set(
-    game.me.sx + eye.x + j() + knock.x,
-    game.me.sy + eye.y + j() + knock.y,
-    game.me.sz + eye.z + j() + knock.z,
-  );
-  for (const k of game.world.rocks) {
-    // never inside the stone: slide in towards the mage until clear
-    const r = k.r + 0.8;
-    for (let i = 0; i < 12 && tmp.copy(camera.position).sub(k).length() < r; i++)
-      camera.position.lerp(eye.set(game.me.sx, game.me.sy + 0.4, game.me.sz), 0.14);
+  lens.shake = Math.max(0, Math.min(0.8, lens.shake) - real * 1.9);
+  clock += real;
+  for (let t = real; t > 0; t -= 1 / 60) {
+    const h = Math.min(t, 1 / 60);
+    shove.addScaledVector(knock, -STIFF * STIFF * h).multiplyScalar(Math.exp(-2 * STIFF * h));
+    knock.addScaledVector(shove, h);
   }
-  if (!game.world.bare)
-    for (const t of rooted(camera.position.x, camera.position.z, game.world.gone)) {
-      // nor inside a trunk
-      const x = camera.position.x - t.x,
-        z = camera.position.z - t.z,
-        l = Math.hypot(x, z) || 1,
-        gap = t.r + 0.5 - l;
-      if (gap > 0 && camera.position.y < t.top) {
-        camera.position.x += (x / l) * gap;
-        camera.position.z += (z / l) * gap;
-      }
-    }
-  const floor = Math.max(WATER, groundAt(camera.position.x, camera.position.z)) + 0.45;
-  if (!game.world.bare && camera.position.y < floor) camera.position.y = floor;
+  const s = steadiness() * lens.shake * lens.shake * 0.2,
+    { me } = game;
+  clearOfStone(real);
+  camera.position.set(me.sx, me.sy, me.sz).addScaledVector(eye, pull);
+  if (!game.world.bare) clearOfGround(real);
+  Object.assign(lens.at, { x: camera.position.x, y: camera.position.y, z: camera.position.z });
+  camera.position.add(knock);
+  camera.position.x += sway(clock, 1) * s;
+  camera.position.y += sway(clock, 2) * s;
+  camera.position.z += sway(clock, 3) * s;
   camera.up.copy(UP);
   camera.lookAt(
     wantLook
@@ -137,11 +175,11 @@ export function aimCamera(real) {
       .addScaledVector(right, -0.34 * lens.brawl)
       .addScaledVector(up2.crossVectors(right, fwd), -0.1 * lens.brawl),
   );
-  camera.rotateZ(calm.matches ? 0 : lens.roll + j() * 0.12 - lens.tilt);
+  camera.rotateZ(calm.matches ? 0 : lens.roll + sway(clock, 4) * s * 0.1 - lens.tilt);
   const fov =
     60 +
     portrait * 14 +
-    lens.kick * 16 +
+    punch * 9 +
     (game.me.boosting ? 9 : 0) +
     Math.min(1, Math.hypot(game.me.vx, game.me.vy, game.me.vz) / MAX_SPEED) * 5;
   camera.fov += (fov - camera.fov) * (1 - Math.exp(-9 * real));

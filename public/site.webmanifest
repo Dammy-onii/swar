@@ -1,0 +1,14 @@
+{
+  "name": "Swar: a mage war in the sky",
+  "short_name": "Swar",
+  "description": "A free 3D aerial war game for the browser.",
+  "start_url": "./",
+  "display": "fullscreen",
+  "background_color": "#14110f",
+  "theme_color": "#14110f",
+  "categories": ["games"],
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
